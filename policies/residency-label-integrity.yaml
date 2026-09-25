@@ -1,0 +1,47 @@
+# WITHOUT THIS POLICY THE OTHER THREE ARE DECORATIVE.
+#
+# Every residency check compares against the namespace's jurisdiction label.
+# If a tenant admin can write that label, they can relabel their own namespace
+# to match whichever plane they are standing in and walk straight through.
+#
+# The label is a security boundary. Only the reconciler may write it.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: residency-label-integrity
+  annotations:
+    policies.kyverno.io/title: Only the reconciler may set the jurisdiction label
+    policies.kyverno.io/category: Sovereignty
+    policies.kyverno.io/severity: critical
+spec:
+  background: false
+  rules:
+    - name: jurisdiction-label-is-reconciler-owned
+      match:
+        any:
+          - resources:
+              kinds: [Namespace]
+              operations: [CREATE, UPDATE]
+      exclude:
+        any:
+          # The reconciler itself.
+          - subjects:
+              - kind: ServiceAccount
+                name: sovereignty-reconciler
+                namespace: sovereignty-system
+          # Terraform bootstraps the first namespaces before the reconciler
+          # exists. Narrow this to your CI identity in a real deployment.
+          - clusterRoles: [cluster-admin]
+      preconditions:
+        all:
+          - key: '{{ request.object.metadata.labels."sovereignty.liquidreply.io/jurisdiction" || '''' }}'
+            operator: NotEquals
+            value: '{{ request.oldObject.metadata.labels."sovereignty.liquidreply.io/jurisdiction" || '''' }}'
+      validate:
+        failureAction: Enforce
+        message: >-
+          FORBIDDEN: the sovereignty.liquidreply.io/jurisdiction label is
+          projected by the control-plane reconciler and may not be set or
+          changed directly. Change the Tenant's spec.jurisdiction instead --
+          that is a pull request, and it is meant to be.
+        deny: {}

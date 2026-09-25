@@ -1,0 +1,130 @@
+# Tenant CRD — jurisdiction is a member-state field, not an eu/us flag.
+#
+# The group below is a placeholder; change it to your own domain before use.
+# Two denials are expressed here, both at tenant-admission time, both by the
+# API server's CEL validator — no webhook, no controller required:
+#
+#   1. a regulated tenant may not place DR outside its primary jurisdiction
+#   2. a regulated tenant may not enable cross-border reads
+#
+# The third denial (workload placement, fr -> nl) lives in policies/ and
+# happens in the data plane, at a completely different moment in time.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: tenants.sovereignty.liquidreply.io
+spec:
+  group: sovereignty.liquidreply.io
+  scope: Cluster
+  names:
+    kind: Tenant
+    plural: tenants
+    singular: tenant
+    shortNames: [tn]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Primary
+          type: string
+          jsonPath: .spec.jurisdiction.primary
+        - name: DR
+          type: string
+          jsonPath: .spec.jurisdiction.dr
+        - name: Class
+          type: string
+          jsonPath: .spec.dataClass
+        - name: Tier
+          type: string
+          jsonPath: .spec.tenancyTier
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [jurisdiction, dataClass]
+              x-kubernetes-validations:
+                - rule: "self.dataClass != 'regulated' || self.jurisdiction.dr == self.jurisdiction.primary"
+                  message: >-
+                    a regulated tenant must keep DR inside its primary
+                    jurisdiction: both being in the EU is not sufficient
+                - rule: "self.dataClass != 'regulated' || !self.jurisdiction.crossBorderReads"
+                  message: >-
+                    a regulated tenant may not enable crossBorderReads
+              properties:
+                tenancyTier:
+                  type: string
+                  description: >-
+                    Sizing class for the tenant's vcluster. Present because the
+                    existing Terraform fleet models tenants this way; it is NOT
+                    part of the sovereignty model. See README "Open questions".
+                  enum: [starter, pro, enterprise]
+                  default: starter
+                jurisdiction:
+                  type: object
+                  required: [primary]
+                  description: >-
+                    Member-state granular. 'eu' is deliberately not a valid
+                    value — it is not a jurisdiction, it is a group of them.
+                  properties:
+                    primary:
+                      type: string
+                      description: Member state whose law governs this tenant's data.
+                      enum: [fr, nl, pl]
+                    dr:
+                      type: string
+                      description: Member state permitted to hold disaster-recovery copies.
+                      enum: [fr, nl, pl]
+                    crossBorderReads:
+                      type: boolean
+                      description: >-
+                        Whether workloads may read data originating in another
+                        jurisdiction. Must be false for regulated tenants.
+                      default: false
+                  x-kubernetes-validations:
+                    - rule: "!has(self.dr) || self.dr != '' "
+                      message: dr, when set, must name a member state
+                observability:
+                  type: object
+                  properties:
+                    inPlane:
+                      type: boolean
+                      description: >-
+                        When true, telemetry is collected by the in-plane stack
+                        and never crosses the plane boundary.
+                      default: true
+                  default: {inPlane: true}
+                dataClass:
+                  type: string
+                  description: >-
+                    regulated  - member-state pinning is legally required
+                    internal   - any EU jurisdiction acceptable
+                    public     - no residency constraint
+                  enum: [regulated, internal, public]
+            status:
+              type: object
+              properties:
+                projectedJurisdiction:
+                  type: string
+                  description: Jurisdiction label the reconciler last projected.
+                observedGeneration:
+                  type: integer
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    required: [type, status]
+                    properties:
+                      type: {type: string}
+                      status: {type: string}
+                      reason: {type: string}
+                      message: {type: string}
+                      lastTransitionTime: {type: string, format: date-time}

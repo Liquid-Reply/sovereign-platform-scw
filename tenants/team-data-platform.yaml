@@ -1,0 +1,16 @@
+# Regulated French tenant. Strict residency.
+# This is the tenant the headline demo denies: its workloads resolve only
+# against the FR data plane, and nl/pl are refused despite both being EU.
+apiVersion: sovereignty.liquidreply.io/v1alpha1
+kind: Tenant
+metadata:
+  name: team-data-platform
+spec:
+  tenancyTier: pro
+  jurisdiction:
+    primary: fr
+    dr: fr
+    crossBorderReads: false
+  observability:
+    inPlane: true
+  dataClass: regulated

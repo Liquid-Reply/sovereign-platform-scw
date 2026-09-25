@@ -1,0 +1,84 @@
+# THE HEADLINE DENIAL.
+#
+# This policy does not know what a jurisdiction is. It does not read a Tenant.
+# It compares two strings:
+#
+#   left  = the namespace's sovereignty label, projected by the reconciler
+#   right = this cluster's own plane-identity ConfigMap
+#
+# That is the entire residency enforcement mechanism. All the intelligence
+# lives upstream in the reconciler, where it is unit-testable. Enforcement is
+# deliberately too dumb to be wrong.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: residency-namespace-vs-plane
+  annotations:
+    policies.kyverno.io/title: Namespace jurisdiction must match plane jurisdiction
+    policies.kyverno.io/category: Sovereignty
+    policies.kyverno.io/severity: critical
+spec:
+  background: true
+  rules:
+    - name: namespace-jurisdiction-must-match-plane
+      match:
+        any:
+          - resources:
+              kinds: [Namespace]
+      preconditions:
+        all:
+          - key: '{{ request.object.metadata.labels."sovereignty.liquidreply.io/jurisdiction" || '''' }}'
+            operator: NotEquals
+            value: ''
+      context:
+        - name: plane
+          configMap:
+            name: plane-identity
+            namespace: kube-system
+      validate:
+        failureAction: Enforce
+        message: >-
+          RESIDENCY DENIED: namespace jurisdiction
+          '{{ request.object.metadata.labels."sovereignty.liquidreply.io/jurisdiction" }}'
+          does not match plane jurisdiction '{{ plane.data.jurisdiction }}'
+          (region {{ plane.data.region }}, regulator {{ plane.data.regulator }}).
+          Both may be in the EU. "EU-compliant" is not an answer to
+          "which jurisdiction?".
+        deny:
+          conditions:
+            all:
+              - key: '{{ request.object.metadata.labels."sovereignty.liquidreply.io/jurisdiction" }}'
+                operator: NotEquals
+                value: '{{ plane.data.jurisdiction }}'
+
+    # Defence in depth: catches workloads in a namespace that predates the
+    # policy, or whose label was removed rather than changed.
+    - name: workload-namespace-must-be-labelled
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaceSelector:
+                matchExpressions:
+                  - key: sovereignty.liquidreply.io/tenant
+                    operator: Exists
+      context:
+        - name: plane
+          configMap:
+            name: plane-identity
+            namespace: kube-system
+        - name: ns
+          apiCall:
+            urlPath: '/api/v1/namespaces/{{ request.namespace }}'
+            jmesPath: 'metadata.labels."sovereignty.liquidreply.io/jurisdiction" || ''UNLABELLED'''
+      validate:
+        failureAction: Enforce
+        message: >-
+          RESIDENCY DENIED: namespace {{ request.namespace }} carries
+          jurisdiction '{{ ns }}' but this plane is '{{ plane.data.jurisdiction }}'.
+        deny:
+          conditions:
+            all:
+              - key: '{{ ns }}'
+                operator: NotEquals
+                value: '{{ plane.data.jurisdiction }}'

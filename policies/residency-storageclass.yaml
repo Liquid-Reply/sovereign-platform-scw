@@ -1,0 +1,41 @@
+# Where the bytes physically land.
+# A correctly-placed pod writing to a storage class backed outside the
+# jurisdiction defeats the whole exercise, silently.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: residency-storageclass
+  annotations:
+    policies.kyverno.io/title: PVC storage class must be in-jurisdiction
+    policies.kyverno.io/category: Sovereignty
+    policies.kyverno.io/severity: critical
+spec:
+  background: true
+  rules:
+    - name: pvc-storageclass-in-allowlist
+      match:
+        any:
+          - resources:
+              kinds: [PersistentVolumeClaim]
+              namespaceSelector:
+                matchExpressions:
+                  - key: sovereignty.liquidreply.io/jurisdiction
+                    operator: Exists
+      context:
+        - name: plane
+          configMap:
+            name: plane-identity
+            namespace: kube-system
+      validate:
+        failureAction: Enforce
+        message: >-
+          RESIDENCY DENIED: storageClass
+          '{{ request.object.spec.storageClassName || ''<default>'' }}' is not
+          backed inside jurisdiction '{{ plane.data.jurisdiction }}'.
+          Allowed here: {{ plane.data.allowedStorageClasses }}.
+        deny:
+          conditions:
+            all:
+              - key: '{{ contains(split(plane.data.allowedStorageClasses, '',''), request.object.spec.storageClassName || ''<default>'') }}'
+                operator: Equals
+                value: false

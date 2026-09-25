@@ -1,0 +1,44 @@
+name: sovereignty-audit
+
+# The audit runs on every push. It needs no cluster and no cloud credentials,
+# which is the whole reason --from-dir exists: residency regressions are caught
+# in review, not in production.
+on:
+  push:
+  pull_request:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install yq
+        run: |
+          sudo curl -fsSL -o /usr/local/bin/yq \
+            https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+
+      - name: Audit manifests
+        run: ./audits/audit.sh --from-dir .
+
+      - name: Sovereignty score
+        run: ./audits/audit.sh --from-dir . | jq -f audits/score.jq
+
+      - name: Prove telemetry stays in-plane
+        run: ./audits/prove-no-telemetry-leak.sh
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: Format check
+        run: terraform fmt -check -recursive infra/
+      - name: Validate every root module
+        run: |
+          set -e
+          for d in infra/envs/scaleway/*/; do
+            echo "--- $d"
+            (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
+          done

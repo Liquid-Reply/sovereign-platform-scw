@@ -1,0 +1,24 @@
+# The data plane's own statement of which jurisdiction it sits in.
+# This is the RIGHT-HAND SIDE of every residency comparison. It is created by
+# Terraform at cluster-build time from the Scaleway region, so it cannot drift
+# from where the cluster physically is without someone editing the IaC.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plane-identity
+  namespace: kube-system
+  labels:
+    sovereignty.liquidreply.io/component: plane-identity
+data:
+  jurisdiction: "fr"
+  region: "fr-par"
+  regulator: "ANSSI"
+  # Storage classes physically backed by media inside this jurisdiction.
+  # NOTE: Scaleway names its default class 'scw-bssd' in every region, so the
+  # names here are not unique per jurisdiction -- the class is scoped to THIS
+  # cluster, which is what makes it in-jurisdiction. The allow-list earns its
+  # keep by refusing classes added later that point at a remote or replicated
+  # backend. Do not read matching names across planes as a gap.
+  allowedStorageClasses: "scw-bssd,scw-bssd-retain"
+  # SecretStores whose backend is inside this jurisdiction.
+  allowedSecretStores: "eso-fr"

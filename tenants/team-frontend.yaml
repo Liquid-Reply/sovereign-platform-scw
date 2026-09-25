@@ -1,0 +1,15 @@
+# Unregulated tenant. Any EU jurisdiction is acceptable, DR may differ from
+# primary. Exists to prove the policies are not simply denying everything.
+apiVersion: sovereignty.liquidreply.io/v1alpha1
+kind: Tenant
+metadata:
+  name: team-frontend
+spec:
+  tenancyTier: starter
+  jurisdiction:
+    primary: nl
+    dr: fr
+    crossBorderReads: false
+  observability:
+    inPlane: true
+  dataClass: internal

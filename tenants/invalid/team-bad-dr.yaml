@@ -1,0 +1,24 @@
+# NOT APPLIED BY THE INSTALLER. This file exists to be rejected.
+#
+#   kubectl apply -f tenants/invalid/team-bad-dr.yaml
+#
+# Expected:
+#   The Tenant "team-bad-dr" is invalid: spec: Invalid value: "object":
+#   a regulated tenant must keep DR inside its primary jurisdiction:
+#   both being in the EU is not sufficient
+#
+# Note what did NOT need to happen for this denial: no controller had to be
+# running, no webhook had to be installed, no workload had to exist.
+apiVersion: sovereignty.liquidreply.io/v1alpha1
+kind: Tenant
+metadata:
+  name: team-bad-dr
+spec:
+  tenancyTier: pro
+  jurisdiction:
+    primary: fr
+    dr: nl          # <-- the violation: NL is EU, and still not permitted
+    crossBorderReads: false
+  observability:
+    inPlane: true
+  dataClass: regulated

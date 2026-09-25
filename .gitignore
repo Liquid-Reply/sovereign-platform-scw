@@ -1,0 +1,25 @@
+# Terraform state contains every tenant, its jurisdiction and its data class.
+# That inventory is itself sensitive; it must never reach a git remote.
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+.terraform/
+.terraform.lock.hcl
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Credentials. The sibling scaleway-vcluster repo has these sitting in its
+# working tree; do not repeat that here.
+*.tfvars
+!*.tfvars.example
+kubeconfig
+kubeconfig*.yaml
+.envrc
+.env
+
+.DS_Store
