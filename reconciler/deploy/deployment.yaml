@@ -1,0 +1,50 @@
+# The reconciler runs INSIDE the data plane it serves.
+#
+# One instance per plane. Each knows only its own jurisdiction, read from the
+# plane-identity ConfigMap in its own cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sovereignty-reconciler
+  namespace: sovereignty-system
+  labels:
+    app.kubernetes.io/name: sovereignty-reconciler
+    app.kubernetes.io/part-of: sovereignty
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sovereignty-reconciler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sovereignty-reconciler
+    spec:
+      serviceAccountName: sovereignty-reconciler
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: ghcr.io/REPLACE-ME/sovereignty-reconciler:v0.2.0
+          args:
+            - --leader-elect
+            # 'eu' is rejected at startup; these are member states.
+            - --known-jurisdictions=fr,nl,pl
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8081}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8081}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 128Mi}

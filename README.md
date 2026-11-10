@@ -26,10 +26,18 @@ make score     # the "sovereignty score", as a jq expression
 Then the real thing, on two local clusters:
 
 ```bash
-make kind-up   # two planes: sov-fr, sov-nl
-make demo      # the fr -> nl denial
+make kind-up-full  # build + load the reconciler, then two planes: sov-fr, sov-nl
+make demo          # the fr -> nl denial
 make kind-down
 ```
+
+`make kind-up` on its own skips the reconciler image, which is fine for the
+denials: they are enforced by Kyverno and the CRD, not by the agent. Use
+`kind-up-full` when you want jurisdiction projected continuously.
+
+Both wait for Kyverno, because a plane without it admits anything. On a slow
+machine, or on a cluster resettling after the container runtime restarted, raise
+the wait: `KYVERNO_WAIT=600s make kind-up`.
 
 ## Layout
 
@@ -40,12 +48,49 @@ tenants/invalid/          a tenant that exists to be rejected
 planes/<j>/               each plane's statement of its own jurisdiction
 policies/                 four Kyverno policies; all four are load-bearing
 audits/                   the audit CLI -- built first, on purpose
+reconciler/               in-plane Go agent; Decide() is pure and unit-tested
 demo/                     the fr -> nl denial
-kind/                     local two-plane substrate
+kind/                     local two-plane substrate; lib.sh is unit-tested
 infra/modules/            kapsule-cluster, vcluster-fleet, data-plane, control-plane
 infra/envs/scaleway/      one root module per plane
 DEGRADATION.md            per-component survival horizon
 ```
+
+## Why the reconciler runs inside each plane
+
+The obvious design is a central operator on the control plane holding a
+kubeconfig per jurisdiction. It is less code and it is the usual pattern. It
+also stores admin credentials for every jurisdiction on one cluster, which
+makes auditor question 3 — *can anyone outside the boundary reach an admin
+credential?* — answer **yes, for all of them at once**. It contradicts the
+one-way-arrow property the whole degradation horizon rests on.
+
+So the reconciler runs in the plane it serves:
+
+```
+CONTROL PLANE                       DATA PLANE (fr)
+  Tenant CRs in git                   ┌──────────────────────────┐
+                                      │ Flux          pulls git  │
+  holds NO data-plane      ◀── pull ──│ reconciler    projects   │
+  credentials                         │               labels     │
+  opens NO inbound                    │ plane-identity: fr       │
+  connection                          └──────────────────────────┘
+```
+
+Consequences worth stating:
+
+- Each plane holds only its own credentials. Losing the control plane does not
+  stop a plane reconciling; it stops new commits being *authored*.
+- One git repository describes every plane, so each agent ignores most of what
+  it reads. A tenant pinned to `nl` is skipped by the FR agent, not rejected.
+- **The agent sources the jurisdiction label from its own `plane-identity`
+  ConfigMap, never from the Tenant.** They are equal on the path where a label
+  gets written, but reading it from the Tenant would let a tampered git mirror
+  supply a jurisdiction that matched the wrong plane — and the residency policy
+  would then compare the forged value and admit it. There is a test that
+  brute-forces this invariant across every plane/tenant combination.
+- ArgoCD on the control plane manages control-plane-local resources only.
+  Registering a data-plane cluster with it gives up the property above.
 
 ## How enforcement works
 
@@ -78,14 +123,217 @@ label and bypass every residency policy
 | Tenant definition | Control plane | CEL in the CRD — no webhook, no controller | `kubectl apply -f tenants/invalid/team-bad-dr.yaml` |
 | Workload placement | Data plane | Kyverno label-vs-label | `./demo/deny-fr-to-nl.sh` |
 
+**The placement demo needs two planes**, and that is not an accident of how it
+was written: three of its four denials happen in the *other* plane, because the
+claim being made is that one plane refuses what another accepts. `make kind-up`
+builds both for free. Against real infrastructure it means two applied roots,
+and the contexts can be named outright rather than by the kind convention:
+
+```bash
+SOVEREIGNTY_FR_CONTEXT=admin@sovereignty-data-fr \
+SOVEREIGNTY_NL_CONTEXT=admin@sovereignty-data-nl \
+  ./demo/deny-fr-to-nl.sh
+```
+
+With one plane the script stops before asserting anything and says so. It used
+to run anyway and report the missing context as a policy refusal.
+
 ## Terraform
+
+### Runbook: bringing up a real plane on Scaleway
+
+Nothing in `infra/` had ever been applied, so the values in it were guesses
+until the first run. Follow this in order; step 0 exists because the first
+guess to fail was a Kubernetes version that no longer exists.
+
+**0. Credentials, then ask the API what is real.** Read-only, creates nothing:
+
+```bash
+export SCW_ACCESS_KEY=SCW...                      # IAM > API keys
+export SCW_SECRET_KEY=...                         # never commit either
+export SCW_DEFAULT_PROJECT_ID=...
+export TF_VAR_project_id="$SCW_DEFAULT_PROJECT_ID"
+
+make preflight                                    # fr only
+PLANES="fr nl" make preflight                     # both planes
+```
+
+It checks the key, the Kubernetes versions the region offers *today*, whether
+the CNI is available for that version, whether the node type exists and is not
+in shortage in that zone, and whether a registry namespace already exists. Set
+`k8s_version` and `node_type` from what it prints:
+
+```bash
+export TF_VAR_k8s_version=1.36
+export TF_VAR_node_type=DEV1-M
+```
+
+**1. The cluster, on its own.** The `kubernetes` and `helm` providers are
+configured from this cluster's own outputs, so they cannot be resolved before
+it exists:
 
 ```bash
 cd infra/envs/scaleway/data-plane-fr
-export TF_VAR_project_id=...   # never commit this
-terraform apply -target=module.data_plane.module.cluster   # first run only
+terraform init
+terraform apply -var-file=first-apply.tfvars \
+  -target=module.data_plane.module.cluster \
+  -target=module.data_plane.scaleway_registry_namespace.plane
+```
+
+Both targets, not just the cluster: the registry lives in the data-plane module
+rather than inside the cluster module, and step 2 needs its endpoint. Everything
+targeted here is a pure Scaleway resource, so this run needs no working
+`kubernetes` or `helm` provider -- which is the entire reason it is a separate
+run.
+
+`first-apply.tfvars` keeps run 1 lean: `observability_enabled = false`, two
+nodes, no Flux repo. Kyverno alone is four deployments, and stacking
+kube-prometheus-stack on two DEV1-M nodes risks pods stuck Pending -- which
+reads like a Terraform failure and is not one. Telemetry goes on in its own
+apply (step 6), so a failure there is unambiguous. The file is deliberately
+*not* `*.auto.tfvars`: auto-loading it would silently keep telemetry off
+forever, and whether telemetry runs inside the plane is something this repo
+claims to answer.
+
+**2. Push the reconciler into *this plane's* registry.** The default
+`reconciler_image` points at `ghcr.io/REPLACE-ME` and does not exist. Step 1
+created a registry namespace in this region, which is where the image belongs:
+an image pulled from outside the boundary is a component that touches tenant
+data from outside the boundary, and it is the dependency that ends at the next
+node replacement (see [`DEGRADATION.md`](DEGRADATION.md)).
+
+```bash
+SCW_REGISTRY="$(terraform output -raw registry_endpoint)"
+docker login "$SCW_REGISTRY" -u nologin --password-stdin <<<"$SCW_SECRET_KEY"
+SCW_REGISTRY="$SCW_REGISTRY" make -C ../../../.. reconciler-push
+export TF_VAR_reconciler_image="$SCW_REGISTRY/sovereignty-reconciler:v0.2.0"
+```
+
+`reconciler-push` cross-builds for `linux/amd64`. Kapsule nodes are amd64, and
+a native build on an arm64 laptop produces an image that runs perfectly in
+local kind -- whose nodes are containers on that same laptop -- and fails on
+Kapsule with `exec /reconciler: exec format error`. The local demo cannot catch
+this, so the Dockerfile cross-compiles and the Makefile names the platform.
+
+**3. The Tenant CRD, before the agent that watches it.** This looks like it
+belongs with the other manifests in step 5, and putting it there is how the
+first live plane ended up with a reconciler restarting every ten seconds:
+
+```bash
+terraform output -raw kubeconfig > /tmp/kubeconfig-fr   # outside the repo
+export KUBECONFIG=/tmp/kubeconfig-fr
+kubectl apply -f ../../../../crds/tenant.yaml
+```
+
+controller-runtime cannot build an informer for a kind the API server has never
+heard of. It retries rather than giving up, logging `if kind is a CRD, it should
+be installed before calling Start`, and the manager eventually exits -- so the
+agent crash-loops until the CRD appears. Applying it here costs nothing and
+removes the race.
+
+**4. The rest of the plane.**
+
+```bash
+terraform apply -var-file=first-apply.tfvars
+```
+
+**5. Policies and tenants**, which Terraform deliberately does not own (see the
+table below):
+
+```bash
+cd ../../../..                                          # the repo root
+kubectl apply -f tenants/
+kubectl apply -f policies/
+```
+
+That kubeconfig is a cluster-admin credential and lives in Terraform state.
+Delete the file when you are done, and note that cluster-admin still cannot
+write a jurisdiction label: `residency-label-integrity` names the one
+identity that can -- the in-plane reconciler -- and cluster-admin is
+deliberately not it. These applies do not need to be: `tenants/` are Tenant
+objects, and the labels are projected by the reconciler afterwards.
+
+**6. Prove it from the cluster rather than from the files.** This is the mode
+of the audit CLI that had never run against a live cluster:
+
+```bash
+./audits/audit.sh --from-cluster                      # the current context
+./audits/audit.sh --from-cluster --context <fr> --context <nl>   # both planes
+```
+
+With neither `--context` nor `SOVEREIGNTY_CONTEXT_PREFIX` it reads the current
+context only, and says so on stderr. It used to scan *every* context in the
+kubeconfig, which meant an audit of one plane reached into unrelated clusters,
+and two clusters claiming the same jurisdiction overwrote each other in the
+snapshot. A report that names jurisdictions cannot be assembled from clusters
+the operator did not mean to include.
+
+It also exits 2, not 0, when it audits zero tenants. With no tenants the FAIL
+count is zero as well, so the old exit test called that a pass -- and in cluster
+mode that is the likely case rather than a corner one, because the CRD may not
+be applied yet or the context may be the wrong cluster.
+
+**7. Telemetry, once the plane is green.** Dropping the var-file turns
+observability back on, and this is the apply that proves the in-plane telemetry
+claim on real infrastructure:
+
+```bash
 terraform apply
 ```
+
+Then `data-plane-nl`, with its own state and its own registry. The only
+difference between the two roots is one variable -- which is the argument the
+whole repo is making, so it is worth doing second rather than never.
+
+**8. Tearing the plane down, which is part of the claim.** "The data can be
+removed from this jurisdiction" is an assertion about this step, so it gets a
+step rather than an afterthought.
+
+```bash
+terraform destroy -var-file=first-apply.tfvars
+```
+
+Two things go wrong, both found the first time it was run for real:
+
+*The tenant namespaces carry `prevent_destroy`* and will stop the destroy dead.
+That guard is doing its job -- a plane holding tenant data should not be
+removable by one wrong command -- so releasing it is deliberately a separate,
+explicit act:
+
+```bash
+# one per tenant; `terraform state list | grep kubernetes_namespace` prints them
+terraform state rm 'module.data_plane.module.fleet.kubernetes_namespace.vcluster["team-research"]'
+```
+
+*The Kyverno uninstall never finishes.* `helm uninstall --wait` blocks for the
+full release timeout and fails with `timed out waiting for the condition`,
+because deleting the admission controller removes the only thing that reaps
+Kyverno's own reports and webhook configurations. Do not wait it out; the
+release lives inside a cluster that is about to cease to exist:
+
+```bash
+terraform state rm module.data_plane.helm_release.kyverno
+terraform destroy -var-file=first-apply.tfvars
+```
+
+`state rm` on a Helm release here forgets a bookkeeping record and nothing else.
+`state rm` on the cluster, pool or private network would do the opposite: leave
+a resource billing with nothing tracking it. The distinction is the whole reason
+this is written down rather than left as folklore.
+
+**Then check for strays.** `delete_additional_resources` governs whether
+Scaleway reclaims the volumes the CSI driver provisioned. It defaults to
+`false`, which is correct for a plane holding tenant data and wrong for an
+ephemeral one, so `first-apply.tfvars` sets it `true`. StatefulSet volumes
+survive a `helm uninstall` by design either way:
+
+```bash
+scw block volume list zone=fr-par-1
+```
+
+Anything with status `available` and no references is attached to nothing and
+still billed. The first FR teardown left two such volumes behind, named after a
+cluster that no longer existed.
 
 ### Why one root module per plane
 
@@ -114,21 +362,234 @@ The split is deliberate: Terraform owns anything that needs a cloud API or
 must be derived from the real region; custom resources are GitOps'd, because
 `kubernetes_manifest` requires the CRD to exist at plan time.
 
+### Running Terraform against a plane with policies installed
+
+`residency-label-integrity` permits exactly **one** identity to write the
+jurisdiction label: `sovereignty-reconciler`, the in-plane agent. Not
+`cluster-admin`, and not a bootstrap account for Terraform's benefit. An
+operator holding the cluster's own admin credential cannot write it, and
+`demo/deny-fr-to-nl.sh` step 3b asserts that.
+
+That is only possible because **Terraform does not write the label.** It
+creates the tenant namespace carrying `app`, `tenant` and
+`sovereignty.liquidreply.io/tenant`, and stops. The reconciler adds the
+jurisdiction, sourced from the cluster's own `plane-identity` ConfigMap rather
+than from any Terraform variable.
+
+The ordering constraint that used to live here is gone with it. Creating a
+tenant namespace no longer trips the policy, because the rule's precondition
+compares the old label to the new one and both are empty. So adding a tenant to
+a plane that already has its policies installed now works:
+
+```
+terraform apply                    # creates the namespace, unlabelled
+kubectl apply -f tenants/new.yaml  # the reconciler projects the jurisdiction
+```
+
+Updates are unaffected for a different reason: `vcluster-fleet` sets
+`ignore_changes = [metadata[0].labels]`, so no patch Terraform sends ever
+carries the label.
+
+**The window between the two is fail-closed.** Between namespace creation and
+projection, the namespace has a tenant label and no jurisdiction, and the
+second rule of `residency-namespace-vs-plane` refuses every pod in it. Nothing
+runs in a namespace whose jurisdiction this plane has not asserted. That is why
+the `sovereignty.liquidreply.io/tenant` label must stay on the Terraform side:
+it is what makes the gap closed rather than invisible.
+
+**Why one writer and not two.** The earlier design had Terraform write the
+label as cluster-admin, which forced the policy to exempt a second identity,
+`sovereignty-bootstrap`. Two things were wrong with it, and the repo is worth
+reading as a cautionary example of both:
+
+- On a real plane that ServiceAccount had no RoleBinding and nothing
+  authenticated as it. The exemption pointed at an identity that could do
+  nothing -- enforcement theatre.
+- In the local demo the same name **was** bound to `cluster-admin`, so the
+  label became writable by every operator holding the cluster credential. That
+  is precisely the hole the policy's own comment warns against. The warning and
+  the hole were three files apart.
+
+`audits/audit.sh` now reports any additional exemption -- a second
+ServiceAccount, or any `clusterRoles` entry -- as a critical finding, so the
+shortcut cannot come back quietly.
+
+**What the reconciler needs for this to hold.** It watches Namespaces, not just
+Tenants. Without that watch the projection is event-driven on Tenants alone and
+a stripped label stays stripped until the next Tenant write or the manager's
+resync. That matters more than it sounds: rule 1 of
+`residency-namespace-vs-plane` has a precondition requiring a non-empty label,
+so an unlabelled namespace does not fail the rule, it vanishes from it. Pods
+already running keep running. See `SetupWithManager` in
+`reconciler/internal/reconcile/controller.go`.
+
+### ExternalSecret must exist before the policy does
+
+Kyverno resolves every kind named in `match.resources.kinds` to a real GVR
+before it will admit a ClusterPolicy. On a cluster with no External Secrets
+installed, `residency-secretstore.yaml` is rejected outright:
+
+```
+unable to convert GVK to GVR for kinds ExternalSecret,
+err: failed to find resource (*/*/ExternalSecret/)
+```
+
+Not inert -- rejected. On a real plane the data-plane module installs External
+Secrets (`external_secrets_enabled`, default true). For the local demo,
+`kind/crds/externalsecret-stub.yaml` registers the type and nothing else.
+
 ## What is not built yet
 
 Stated plainly, because a reference that overclaims is worse than none:
 
-- **The reconciler.** `Tenant.spec.jurisdiction` is not yet watched by a
-  controller. Terraform stamps the same label from the same source of truth,
-  and the ServiceAccount the integrity policy names already exists, so the
-  seam is real — but the projection is bootstrap-time, not continuous.
 - **`pl` plane.** The jurisdiction map and CRD enum include it; no root module
   instantiates it. v0 is two planes.
 - **In-plane Git and registry mirrors, per-plane intermediate CA, ESO
   backends.** See [`DEGRADATION.md`](DEGRADATION.md) for which horizon rows
   that leaves unimplemented.
-- **`--from-cluster` audit mode.** Written, never executed against a live
-  cluster. `--from-dir` is tested.
+- ~~**`--from-cluster` audit mode never run.**~~ Run against the live FR plane:
+  2 PASS, 1 FAIL, exit 1 -- the FAIL being `team-frontend`, the NL tenant,
+  correctly reported as having no plane in this cluster. What it did expose is
+  tracked separately: its citations point into a temp snapshot that is deleted
+  before the report is read.
+- **Flux is installed but not pointed at anything.** The data-plane module
+  installs the flux2 chart, and that is all: no `GitRepository`, no
+  `Kustomization`. `git_repo_url` is accepted by the module and currently
+  unused. So the pull model is argued for and its agent is present, while
+  Tenant objects still arrive by `kubectl apply` (step 5 of the runbook). The
+  sovereignty claim that depends on this -- that no credential for a plane
+  exists outside it -- holds either way, because nothing pushes in; what is
+  missing is the automation, not the boundary.
+- **The NL plane on Scaleway.** FR has been applied for real (see "Verified");
+  NL has not. The roots differ by one variable, so the remaining risk is
+  mostly whether `nl-ams` offers the same node type and Kubernetes version --
+  which is what `PLANES="fr nl" ./infra/preflight.sh` answers.
+- **`kube-prometheus-stack` on Scaleway.** The FR plane was applied with
+  `observability_enabled = false` to keep the first run small, so the in-plane
+  telemetry claim is still only demonstrated on kind.
+- **The control-plane root.** `terraform validate` passes; nothing has been
+  applied. ArgoCD on Scaleway is unverified.
+
+## Verified
+
+The local two-plane path is tested end to end on kind (Kubernetes 1.33,
+Kyverno 1.13.2). All four denials fire, each from the policy it is supposed to:
+
+| # | Scenario | Acting as | Result |
+|---|---|---|---|
+| 1 | FR tenant -> FR plane | `sovereignty-reconciler` | ADMITTED |
+| 2 | FR tenant -> NL plane | `sovereignty-reconciler` | DENIED by `residency-namespace-vs-plane` |
+| 3a | Forge the jurisdiction label | a tenant admin with real namespace-write RBAC | DENIED by `residency-label-integrity` |
+| 3b | The same write, as the cluster's own admin | cluster-admin, no impersonation | DENIED by `residency-label-integrity` |
+| 4 | Regulated tenant, DR in another member state | cluster-admin | DENIED by CEL in the CRD |
+
+Two rows carry the argument. **Step 2**: the only identity allowed to write the
+label is still refused when it tries to place a French tenant in the
+Netherlands -- writing the label and placing a tenant are different
+permissions. **Step 3b**: holding the cluster's admin credential does not make
+you the reconciler. That row became possible only when the bootstrap exemption
+was removed; an exclude list with two entries cannot make the claim, because
+whoever holds the second entry holds the label.
+
+The audit CLI is tested against the manifests in `--from-dir` mode, including
+its negative paths (missing integrity policy, DR outside jurisdiction,
+cross-border reads on a regulated tenant, telemetry leaving the plane, and a
+tenant pinned to a jurisdiction with no plane).
+
+### On Scaleway
+
+The FR plane has been applied for real: Kapsule in `fr-par`, two tenants, the
+reconciler pulling from a registry in the same region.
+
+| Behaviour | Evidence |
+|---|---|
+| The jurisdiction is where the hardware is | `cluster_id = "fr-par/28a2de71-…"`, `region = "fr-par"`, `regulator = "ANSSI"` — the region is in the cluster's own ID |
+| Kubernetes version resolves under auto-upgrade | asked for `1.36`, Scaleway runs `1.36.5` |
+| The image is pulled from inside the jurisdiction | `rg.fr-par.scw.cloud/sovereignty-data-fr-registry`, `linux/amd64` |
+| Kyverno accepts the policies | all four ClusterPolicies created on 1.13.2 |
+| The agent projects on real hardware | `projected jurisdiction … jurisdiction=fr` for both FR tenants |
+| Terraform does not fight the agent | with the policies installed, `terraform plan` leaves the tenant namespaces alone |
+
+Four things were wrong, and every one of them was invisible locally:
+
+- **`k8s_version = "1.32"` no longer exists.** Kapsule keeps the last three
+  minors. `infra/preflight.sh` asks the API before anything is created; it is
+  what caught this.
+- **The image was built for the wrong architecture.** A native build on an
+  arm64 laptop runs perfectly in kind -- whose nodes are containers on that
+  same laptop -- and dies on an amd64 Kapsule node with `exec format error`.
+  The Dockerfile cross-compiles now.
+- **Kyverno chart `3.2.6` ships Kyverno 1.12**, which rejects every policy here
+  (`unknown field "spec.rules[0].validate.failureAction"`, a 1.13 feature).
+  kind pinned a release version, Terraform pinned a chart version, and a chart
+  version does not reveal what it ships.
+  `hack/check-kyverno-version.sh` now resolves one against the other.
+- **Terraform and the reconciler both wrote the jurisdiction label**, Terraform
+  as cluster-admin -- the identity `residency-label-integrity` exists to
+  refuse. The plan wanted `managed-by: sovereignty-reconciler -> terraform`
+  on every apply, an oscillation with no fixed point. Terraform no longer
+  writes the label at all; there is now exactly one writer and the policy has
+  no exemption list to join. See "Running Terraform against a plane with
+  policies installed".
+
+The reconciler has run in both kind planes (`make kind-up-full`). What the live
+run established, beyond what unit tests can reach:
+
+| Behaviour | Evidence from the FR plane |
+|---|---|
+| Plane identity is read, not assumed | `plane identity established jurisdiction=fr region=fr-par regulator=ANSSI` |
+| Leader election works with the shipped RBAC | `Successfully acquired lease sovereignty-system/sovereignty-reconciler.liquidreply.io` |
+| Both FR tenants projected | `team-data-platform` and `team-research` at `Projected=fr` |
+| The NL tenant was declined, not mislabelled | `team-frontend` got no namespace and no label on the FR plane, and reads `NotThisJurisdiction` |
+| Namespaces carry the plane's label, written by the agent | `vcluster-team-*` labelled `jurisdiction=fr`, `managed-by=sovereignty-reconciler` -- the `managed-by` value is the agent's, so the label on a live plane was demonstrably projected rather than stamped by Terraform |
+| The namespace is adopted, not recreated | the `vcluster-team-*` namespaces predate the agent by hours and keep their original creation time; no duplicate was made |
+
+The readiness gate that brings a plane up is itself unit-tested, with no
+cluster, by `make kind-lib-test`: an absent `readyReplicas` (the API server
+omits the field at zero), a Deployment scaled to zero, an empty namespace, and
+an unreadable cluster, which must fail closed rather than read as "nothing is
+unready here".
+
+It reports more than `kubectl wait --for=condition=Available`, which prints
+"timed out waiting for the condition" whether the workload is unready or the
+watch delivered nothing. It names the Deployments still pending instead.
+
+The trap it exists to survive: `kubectl get pods` shows `READY 1/1` off
+container readiness, while a Deployment's `readyReplicas` counts pods whose
+PodReady *condition* is true. A node that flaps leaves four pods reading
+"1/1 Running, 0 restarts" whose Deployments have zero ready replicas -- a plane
+with no admission control that looks perfectly healthy. The gate believes the
+Deployment, and on failure prints the PodReady condition next to container
+readiness so the difference is visible.
+
+Two paths are still unexercised in a cluster, and the table deliberately does
+not claim them: the *create* branch of `ensureNamespace` (every namespace in
+that run already existed) and the plane-identity ConfigMap watch, which only
+fires when someone corrects a plane's jurisdiction. Both are covered by unit
+tests only.
+
+The Scaleway run also found the one bug the local demo could not: the agent
+reported Ready while its Tenant informer was failing. controller-runtime serves
+the probe endpoints before starting caches, so `healthz.Ping` as a readiness
+check is true from process start. The CRD had not been applied yet, so the agent
+restarted twice while the pod read `1/1 Running` and Terraform's
+`wait_for_rollout` called the apply a success. Readiness now gates on informer
+sync, and the CRD is applied before the agent is deployed.
+
+That run also showed `team-frontend` with an entirely empty status, which cannot
+distinguish "this plane considered the tenant and declined it" from "the agent
+never saw it" -- the first question an auditor asks about a tenant belonging to
+another member state. The skip path now records a `NotThisJurisdiction`
+condition, so `kubectl get tenants` says which -- confirmed in the FR plane,
+where `team-frontend` reports it while the two FR tenants report `Projected`.
+
+That run also found a bug no offline test could: every condition's
+`observedGeneration` was being discarded, because the CRD's abbreviated
+condition schema did not declare the field and **a CRD prunes undeclared fields
+silently** -- the status write succeeded and the field simply vanished. The only
+evidence was a client-go warning in the agent's log. The schema is now the full
+`metav1.Condition` one, and a unit test reads the reason pattern out of the CRD
+so the agent and the schema cannot drift apart.
 
 ## Open questions
 
@@ -147,8 +608,10 @@ Stated plainly, because a reference that overclaims is worse than none:
 ## Requirements
 
 `yq` (mikefarah v4), `jq`, `terraform` >= 1.5, and for the local demo `kind`
-and `kubectl`. Kyverno >= 1.12 — the policies use per-rule
-`validate.failureAction`.
+and `kubectl`. Kyverno >= 1.13 — the policies use per-rule
+`validate.failureAction`. For the reconciler, Go >= 1.26 and Docker: `go.mod`
+requires 1.26, and `reconciler/hack/check-go-version.sh` holds the Dockerfile
+base image to it.
 
 ## Legal note
 

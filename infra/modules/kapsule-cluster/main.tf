@@ -6,6 +6,20 @@
 # claim is made one level up, in the data-plane module, and is derived from
 # var.region so it cannot drift from where the hardware actually is.
 
+# No data "scaleway_k8s_version" here, though checking the version at plan time
+# would be worth a lot: it is the field that broke the first apply.
+#
+# It cannot be done from this one variable. The version data source is keyed on
+# an exact patch ("1.36.5" -- "1.36" returns "resource version with ID 1.36 is
+# not found"), while a cluster with auto_upgrade enabled must be given a minor
+# ("1.36") because Scaleway owns the patch from then on. Taking the patch as
+# input and deriving the minor would put a patch number in the config that goes
+# stale on Scaleway's schedule, not ours.
+#
+# So the liveness check lives in ./infra/preflight.sh, which asks the API what
+# the region offers before anything is applied. That is what caught k8s_version
+# = "1.32" being retired.
+
 resource "scaleway_vpc_private_network" "main" {
   name   = var.private_network_name != "" ? var.private_network_name : "${var.cluster_name}-pn"
   region = var.region

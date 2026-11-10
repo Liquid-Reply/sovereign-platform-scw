@@ -10,9 +10,9 @@ output "argocd_namespace" {
   value = helm_release.argocd.namespace
 }
 
-output "reconciler_service_account" {
-  description = "The only identity permitted to write jurisdiction labels."
-  value       = "system:serviceaccount:${kubernetes_namespace.sovereignty_system.metadata[0].name}:${kubernetes_service_account.reconciler.metadata[0].name}"
+output "sovereignty_namespace" {
+  description = "Namespace for control-plane-local sovereignty components."
+  value       = kubernetes_namespace.sovereignty_system.metadata[0].name
 }
 
 # Re-exported so the root module can configure the kubernetes/helm providers.

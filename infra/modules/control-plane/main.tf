@@ -36,6 +36,18 @@ resource "helm_release" "cert_manager" {
   depends_on = [module.cluster]
 }
 
+# ArgoCD here manages CONTROL-PLANE-LOCAL resources only.
+#
+# Do not register data-plane clusters with it. ArgoCD's normal model is to dial
+# into each managed cluster, which means storing an admin credential per
+# jurisdiction on this one cluster -- and that makes auditor question 3 ("can
+# anyone outside the boundary reach an admin credential?") answer yes for every
+# jurisdiction at once.
+#
+# Data planes pull their own state with Flux instead
+# (infra/modules/data-plane, flux_enabled). If you add a cluster Secret to the
+# argocd namespace, you have given up the one-way-arrow property and the
+# degradation horizon that depends on it.
 resource "helm_release" "argocd" {
   name             = "argocd"
   namespace        = "argocd"
@@ -50,11 +62,12 @@ resource "helm_release" "argocd" {
   depends_on = [module.cluster]
 }
 
-# Namespace for the reconciler that projects Tenant.spec.jurisdiction onto
-# data-plane namespace labels. The reconciler itself is not built in v0 --
-# see README "What is not built yet". The ServiceAccount exists now because
-# policies/residency-label-integrity.yaml names it as the only identity
-# permitted to write the jurisdiction label.
+# The control plane holds Tenant objects and the CRD; it does NOT run the
+# reconciler. That runs inside each data plane (infra/modules/data-plane), so
+# no credential for a data plane is ever stored here.
+#
+# This namespace exists so the control plane can host its own sovereignty
+# components (the Tenant CRD, and later a validating webhook).
 resource "kubernetes_namespace" "sovereignty_system" {
   metadata {
     name = "sovereignty-system"
@@ -66,9 +79,4 @@ resource "kubernetes_namespace" "sovereignty_system" {
   depends_on = [module.cluster]
 }
 
-resource "kubernetes_service_account" "reconciler" {
-  metadata {
-    name      = "sovereignty-reconciler"
-    namespace = kubernetes_namespace.sovereignty_system.metadata[0].name
-  }
-}
+

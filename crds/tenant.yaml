@@ -37,6 +37,15 @@ spec:
         - name: Class
           type: string
           jsonPath: .spec.dataClass
+        # What the in-plane reconciler actually projected. Empty means it has
+        # not acted: either the tenant belongs to another plane, or it was
+        # refused, or the reconciler is not running. Check the condition.
+        - name: Projected
+          type: string
+          jsonPath: .status.projectedJurisdiction
+        - name: Status
+          type: string
+          jsonPath: .status.conditions[?(@.type=="JurisdictionProjected")].reason
         - name: Tier
           type: string
           jsonPath: .spec.tenancyTier
@@ -118,13 +127,58 @@ spec:
                 observedGeneration:
                   type: integer
                 conditions:
+                  description: >-
+                    Standard metav1.Condition entries. The schema below is the
+                    full one on purpose: a CRD prunes any field it does not
+                    declare, and pruning is SILENT -- the status write succeeds
+                    and the field is simply gone. An abbreviated schema here
+                    dropped every condition's observedGeneration, which is the
+                    field that tells an auditor whether a verdict refers to the
+                    current spec or a stale one. The only evidence was a
+                    client-go warning in the reconciler log.
                   type: array
+                  # One entry per type, so a later verdict replaces the earlier
+                  # one instead of appending a second contradictory condition.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
                   items:
                     type: object
-                    required: [type, status]
+                    required: [type, status, lastTransitionTime, reason, message]
                     properties:
-                      type: {type: string}
-                      status: {type: string}
-                      reason: {type: string}
-                      message: {type: string}
-                      lastTransitionTime: {type: string, format: date-time}
+                      type:
+                        type: string
+                        maxLength: 316
+                        pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      status:
+                        type: string
+                        enum: ["True", "False", "Unknown"]
+                      observedGeneration:
+                        description: >-
+                          .metadata.generation the verdict was computed from. If
+                          this trails .metadata.generation the tenant has been
+                          edited since the reconciler last looked at it.
+                        type: integer
+                        format: int64
+                        minimum: 0
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      reason:
+                        description: >-
+                          Kubernetes' own condition-reason pattern. Note that it
+                          permits underscores, so the reconciler's raw
+                          SCREAMING_SNAKE finding codes would be accepted as-is;
+                          it normalises them to CamelCase for readability, not
+                          for validity. What this pattern does reject is a
+                          hyphen, a space, a leading digit and a trailing
+                          underscore -- and a rejected status write leaves the
+                          tenant with no verdict at all, which is the one
+                          outcome an auditor must never see. The reconciler's
+                          unit test reads this pattern from this file.
+                        type: string
+                        minLength: 1
+                        maxLength: 1024
+                        pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      message:
+                        type: string
+                        maxLength: 32768

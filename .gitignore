@@ -7,7 +7,21 @@ tfplan
 crash.log
 crash.*.log
 .terraform/
-.terraform.lock.hcl
+
+# .terraform.lock.hcl IS COMMITTED, deliberately -- it used to be ignored here.
+#
+# This repo's claim is that the difference between data-plane-fr and
+# data-plane-nl is one variable. With the lock ignored, that was false and
+# unprovable: each root pinned whatever provider version happened to be current
+# the last time someone ran `terraform init` there, so on 2026-11-10 the FR
+# plane was on scaleway 2.88.0 while NL and control-plane sat on 2.83.0 -- a
+# second difference between the planes, absent from the HCL and invisible to
+# `diff`, `terraform validate` and CI alike.
+#
+# It is the hack/check-kyverno-version.sh bug in another dimension: two
+# substrates that must run identical code, pinned in two places, with nothing
+# comparing them. Committing the lock makes the pin reviewable and makes drift
+# a diff instead of a discovery.
 override.tf
 override.tf.json
 *_override.tf
@@ -17,6 +31,17 @@ override.tf.json
 # working tree; do not repeat that here.
 *.tfvars
 !*.tfvars.example
+
+# ...except the committed, secret-free ones the runbook actually tells you to
+# pass. first-apply.tfvars holds a Kubernetes version, a node type and
+# observability_enabled; the README's step 1 says `-var-file=first-apply.tfvars`,
+# so a blanket *.tfvars rule means the documented command references a file that
+# is not in the repo.
+!first-apply.tfvars
+
+# terraform.tfvars is auto-loaded by Terraform and is where project_id belongs.
+# It stays ignored: a project ID is not a credential, but it identifies an
+# account and does not belong in a public reference repo.
 kubeconfig
 kubeconfig*.yaml
 .envrc

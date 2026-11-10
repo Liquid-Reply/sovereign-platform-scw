@@ -6,6 +6,6 @@ output "region" {
   value = module.control_plane.region
 }
 
-output "reconciler_service_account" {
-  value = module.control_plane.reconciler_service_account
+output "sovereignty_namespace" {
+  value = module.control_plane.sovereignty_namespace
 }

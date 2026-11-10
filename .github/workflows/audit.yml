@@ -28,6 +28,50 @@ jobs:
       - name: Prove telemetry stays in-plane
         run: ./audits/prove-no-telemetry-leak.sh
 
+      # An audit that finds nothing must not report success. With zero tenants
+      # the FAIL count is zero, which the exit test used to read as a pass.
+      - name: Audit refuses to pass vacuously
+        run: |
+          empty="$(mktemp -d)"
+          mkdir -p "$empty/tenants" "$empty/planes" "$empty/policies"
+          if ./audits/audit.sh --from-dir "$empty" >/dev/null 2>&1; then
+            echo "audit reported success having audited no tenants"; exit 1
+          fi
+          rc=$?
+          [ "$rc" = "2" ] || { echo "expected exit 2, got $rc"; exit 1; }
+          echo "ok: inconclusive audit exits 2"
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The readiness gate in kind/up.sh is the kind of code that is normally
+      # only tested by standing up a cluster, which means never. lib.sh exists
+      # so this runs here: it injects fixtures in place of the cluster read and
+      # checks, among other things, that an unreadable cluster fails closed.
+      - name: Readiness gate unit tests
+        run: ./kind/lib_test.sh
+
+      # The policies use per-rule validate.failureAction, which needs Kyverno
+      # >= 1.13. kind pins a release version and Terraform pins a CHART
+      # version, and a chart version does not reveal the app version it ships.
+      # They drifted to 1.12, which rejects every policy in this repo, and
+      # nothing noticed until a real cluster refused them.
+      - name: kind and Terraform install the same Kyverno
+        run: |
+          sudo curl -fsSL -o /usr/local/bin/yq \
+            https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+          ./hack/check-kyverno-version.sh
+
+      - name: Shell syntax
+        run: |
+          set -e
+          while IFS= read -r f; do
+            bash -n "$f"
+          done < <(find . -name '*.sh')
+
   terraform:
     runs-on: ubuntu-latest
     steps:
@@ -42,3 +86,37 @@ jobs:
             echo "--- $d"
             (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
           done
+
+  reconciler:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Read the toolchain from go.mod rather than pinning it here, so this job
+      # cannot drift from what the module actually requires.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: reconciler/go.mod
+
+      # The asymmetric failure this guards: with GOTOOLCHAIN=auto a dev machine
+      # silently downloads whatever go.mod asks for, so a Dockerfile base image
+      # that is too old builds fine locally and fails only in the image.
+      - name: Dockerfile Go version satisfies go.mod
+        run: ./reconciler/hack/check-go-version.sh
+
+      - name: Vet
+        run: cd reconciler && go vet ./...
+
+      - name: Test
+        run: cd reconciler && go test ./... -count=1
+
+      - name: Gofmt
+        run: |
+          cd reconciler
+          unformatted="$(gofmt -l api cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "not gofmt'd:"; echo "$unformatted"; exit 1
+          fi
+
+      - name: Image builds
+        run: cd reconciler && docker build -t sovereignty-reconciler:ci .

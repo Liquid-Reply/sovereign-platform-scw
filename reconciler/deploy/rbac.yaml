@@ -1,0 +1,59 @@
+# RBAC for the in-plane reconciler.
+#
+# This is deliberately narrow, and an auditor will read it. The agent can label
+# namespaces and report on Tenants. It cannot read Secrets, cannot touch
+# workloads, and has no access to any other cluster.
+#
+# Note what is NOT here: no kubeconfig, no Secret holding another plane's
+# credentials, no outbound cluster access of any kind.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sovereignty-reconciler
+  namespace: sovereignty-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sovereignty-reconciler
+rules:
+  # Read the tenants delivered into this plane by the GitOps agent.
+  - apiGroups: ["sovereignty.liquidreply.io"]
+    resources: [tenants]
+    verbs: [get, list, watch]
+  - apiGroups: ["sovereignty.liquidreply.io"]
+    resources: [tenants/status]
+    verbs: [get, update, patch]
+
+  # Project the jurisdiction label. No delete: removing a tenant's namespace
+  # must be a deliberate human action, never a consequence of a Tenant object
+  # disappearing from git.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch, create, patch, update]
+
+  # Read this plane's own identity.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch]
+
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sovereignty-reconciler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sovereignty-reconciler
+subjects:
+  - kind: ServiceAccount
+    name: sovereignty-reconciler
+    namespace: sovereignty-system

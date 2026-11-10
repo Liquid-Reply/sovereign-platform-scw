@@ -40,3 +40,14 @@ output "cluster_ca_certificate" {
   value     = module.cluster.cluster_ca_certificate
   sensitive = true
 }
+
+# Where to push this plane's images so they are pulled from inside the
+# jurisdiction. Empty when create_registry is false.
+output "registry_endpoint" {
+  value = var.create_registry ? scaleway_registry_namespace.plane[0].endpoint : ""
+}
+
+output "kubeconfig" {
+  value     = module.cluster.kubeconfig
+  sensitive = true
+}

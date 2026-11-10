@@ -8,7 +8,17 @@
 # Two modes:
 #   --from-dir <repo>   read hand-written manifests. No cluster needed.
 #                       This is the mode the repo was built against.
-#   --from-cluster      read live state via kubectl, across plane contexts.
+#   --from-cluster      read live state via kubectl. Audits the CURRENT context
+#                       unless told otherwise:
+#                         --context CTX         (repeatable)
+#                         SOVEREIGNTY_CONTEXT_PREFIX=kind-sov-
+#                       The default used to be "every context whose name starts
+#                       with $SOVEREIGNTY_CONTEXT_PREFIX", which with the
+#                       variable unset meant every context in the kubeconfig --
+#                       so an audit of one plane would reach into unrelated
+#                       clusters, and two clusters claiming the same
+#                       jurisdiction would silently overwrite each other in the
+#                       snapshot.
 #
 # Exit status: 0 if every tenant PASSes, 1 if any tenant FAILs, 2 on usage or
 # tooling error. CI can gate on it directly.
@@ -18,6 +28,7 @@ MODE="dir"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ONLY_TENANT=""
 CONTEXT_PREFIX="${SOVEREIGNTY_CONTEXT_PREFIX:-}"
+CONTEXTS=()
 
 die() { echo "audit: $*" >&2; exit 2; }
 
@@ -31,6 +42,7 @@ while [[ $# -gt 0 ]]; do
     --from-dir)     MODE="dir";     ROOT="${2:?--from-dir needs a path}"; shift 2 ;;
     --from-cluster) MODE="cluster"; shift ;;
     --tenant)       ONLY_TENANT="${2:?--tenant needs a name}"; shift 2 ;;
+    --context)      CONTEXTS+=("${2:?--context needs a name}"); shift 2 ;;
     -h|--help)      usage ;;
     *)              die "unknown argument: $1" ;;
   esac
@@ -75,9 +87,18 @@ policies_json() {
   local out="[]" f
   for f in "$ROOT"/policies/*.yaml; do
     [[ -e "$f" ]] || continue
+    # Who a policy EXEMPTS is as load-bearing as whether it exists. An
+    # integrity policy with a second excluded identity is not a weaker version
+    # of itself, it is a policy with a bypass. Both lists come back empty for
+    # policies that exclude nobody, so the same extraction runs over all of
+    # them.
     out="$(jq --arg n "$(yq e '.metadata.name' "$f")" \
               --arg file "$(citation "$f" 'name:')" \
-              '. + [{name:$n, citation:$file}]' <<<"$out")"
+              --argjson sas "$(yq e -o=json \
+                '[.spec.rules[].exclude.any[]? | .subjects[]? | select(.kind == "ServiceAccount") | .name]' "$f")" \
+              --argjson roles "$(yq e -o=json \
+                '[.spec.rules[].exclude.any[]?.clusterRoles[]?]' "$f")" \
+              '. + [{name:$n, citation:$file, exemptServiceAccounts:$sas, exemptClusterRoles:$roles}]' <<<"$out")"
   done
   echo "$out"
 }
@@ -155,10 +176,40 @@ audit_tenant() { # <tenant-file> <planes-json> <policies-json>
       add critical POLICY_MISSING "required policy '$p' is not present" "policies/"
     fi
   done
-  if [[ "$(jq '[.[] | select(.name == "residency-label-integrity")] | length' <<<"$policies")" == "0" ]]; then
+  local integrity
+  integrity="$(jq '[.[] | select(.name == "residency-label-integrity")] | first' <<<"$policies")"
+  if [[ "$integrity" == "null" ]]; then
     add critical LABEL_FORGEABLE \
       "residency-label-integrity is absent: any namespace editor can forge the jurisdiction label and bypass every residency policy" \
       "policies/"
+  else
+    # Present is not sufficient. The policy's value is that EXACTLY ONE
+    # identity can write the jurisdiction label, so anything else in its
+    # exclude list is a bypass and is reported as one. This check exists
+    # because the bypass was real: the policy once exempted a second
+    # ServiceAccount for Terraform's benefit, and in the local demo that
+    # account was bound to cluster-admin -- which is the hole the policy's own
+    # comment warns against, reached from a different direction.
+    local extra roles cite
+    cite="$(jq -r '.citation' <<<"$integrity")"
+    extra="$(jq -r '[.exemptServiceAccounts[] | select(. != "sovereignty-reconciler")] | join(", ")' <<<"$integrity")"
+    roles="$(jq -r '.exemptClusterRoles | join(", ")' <<<"$integrity")"
+
+    if [[ -n "$extra" ]]; then
+      add critical LABEL_WRITER_EXEMPTION \
+        "residency-label-integrity exempts more than the reconciler ($extra): each exempted identity can forge a jurisdiction, and the residency comparison then has an attacker-supplied left-hand side" \
+        "$cite"
+    fi
+    if [[ -n "$roles" ]]; then
+      add critical LABEL_WRITER_EXEMPTION \
+        "residency-label-integrity exempts ClusterRoles ($roles): role-based exemptions make the label writable by everyone holding that role, which on cluster-admin is everyone the policy exists to stop" \
+        "$cite"
+    fi
+    if [[ "$(jq '[.exemptServiceAccounts[] | select(. == "sovereignty-reconciler")] | length' <<<"$integrity")" == "0" ]]; then
+      add high LABEL_WRITER_MISSING \
+        "residency-label-integrity does not exempt sovereignty-reconciler: the reconciler cannot project the jurisdiction label, so tenant namespaces stay unlabelled and every pod in them is refused" \
+        "$cite"
+    fi
   fi
 
   local verdict="PASS"
@@ -219,7 +270,26 @@ if [[ "$MODE" == "cluster" ]]; then
     | jq -c '.items[]' | while read -r p; do
         yq e -P <<<"$p" > "$SNAP/policies/$(jq -r '.metadata.name' <<<"$p").yaml"
       done
-  for ctx in $(kubectl config get-contexts -o name | grep "^${CONTEXT_PREFIX}" || true); do
+  # Which clusters count as planes, in order of explicitness. Never "all of
+  # them": this report names jurisdictions, and a jurisdiction read out of a
+  # cluster the operator did not mean to include is a wrong answer in the one
+  # document that is supposed to be citable.
+  if ((${#CONTEXTS[@]})); then
+    plane_contexts=("${CONTEXTS[@]}")
+  elif [[ -n "$CONTEXT_PREFIX" ]]; then
+    mapfile -t plane_contexts < <(kubectl config get-contexts -o name |
+      grep "^${CONTEXT_PREFIX}" || true)
+    ((${#plane_contexts[@]})) ||
+      die "no kubectl context starts with '$CONTEXT_PREFIX'"
+  else
+    plane_contexts=("$(kubectl config current-context)")
+    echo "audit: reading plane identity from the current context only:" \
+      "${plane_contexts[0]}" >&2
+    echo "audit: pass --context, or set SOVEREIGNTY_CONTEXT_PREFIX," \
+      "to audit several planes at once" >&2
+  fi
+
+  for ctx in "${plane_contexts[@]}"; do
     j="$(kubectl --context "$ctx" -n kube-system get cm plane-identity -o jsonpath='{.data.jurisdiction}' 2>/dev/null || true)"
     [[ -z "$j" ]] && continue
     mkdir -p "$SNAP/planes/$j"
@@ -259,5 +329,20 @@ jq -n \
       criticalFindings: ([$tenants[].findings[] | select(.severity == "critical")] | length)
     }
   }'
+
+# An audit that found nothing must not report success. With zero tenants the
+# FAIL count is zero too, so the old exit test passed -- which in cluster mode
+# is the likely case, not a corner one: the CRD may not be applied yet, or the
+# context may be the wrong cluster. "No tenants" is an inconclusive audit, and
+# it exits 2 like any other tooling failure rather than 0.
+if [[ "$(jq -n --argjson t "$TENANTS" '$t | length')" == "0" ]]; then
+  echo "audit: INCONCLUSIVE -- audited zero tenants." >&2
+  if [[ "$MODE" == "cluster" ]]; then
+    echo "audit: is the Tenant CRD applied, and is the context the right cluster?" >&2
+  else
+    echo "audit: no tenants/*.yaml under $ROOT" >&2
+  fi
+  exit 2
+fi
 
 [[ "$(jq -n --argjson t "$TENANTS" '[$t[] | select(.verdict == "FAIL")] | length')" == "0" ]]

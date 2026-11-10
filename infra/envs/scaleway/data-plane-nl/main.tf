@@ -29,13 +29,29 @@ module "data_plane" {
   allowed_secret_stores = var.allowed_secret_stores
   node_type             = var.node_type
   node_count            = var.node_count
+  min_nodes             = var.min_nodes
+  max_nodes             = var.max_nodes
   observability_enabled = var.observability_enabled
+  git_repo_url          = var.git_repo_url
+  git_revision          = var.git_revision
+  reconciler_image      = var.reconciler_image
+  k8s_version           = var.k8s_version
+  cni                   = var.cni
+  create_registry       = var.create_registry
+
+  delete_additional_resources = var.delete_additional_resources
 }
 
-# First run is two-stage; see README "Why one root module per plane".
+# First run is two-stage; see the README runbook.
 #
-#   terraform apply -target=module.data_plane.module.cluster
+#   terraform apply -target=module.data_plane.module.cluster \
+#                   -target=module.data_plane.scaleway_registry_namespace.plane
+#   # push the reconciler image to the registry that created
 #   terraform apply
+#
+# Stage one is every resource that needs only the scaleway provider. The
+# kubernetes and helm providers below are configured from the cluster's own
+# outputs, so they cannot resolve until it exists.
 
 provider "kubernetes" {
   host                   = module.data_plane.host

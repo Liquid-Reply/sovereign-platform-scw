@@ -58,3 +58,56 @@ variable "observability_enabled" {
   type        = bool
   default     = true
 }
+
+variable "git_repo_url" {
+  description = "Repository Flux pulls from. The plane dials out to this and nothing else."
+  type        = string
+  default     = ""
+}
+
+variable "git_revision" {
+  type    = string
+  default = "main"
+}
+
+variable "reconciler_image" {
+  description = "Prefer a registry inside this jurisdiction; see DEGRADATION.md."
+  type        = string
+  default     = "ghcr.io/REPLACE-ME/sovereignty-reconciler:v0.2.0"
+}
+
+variable "k8s_version" {
+  description = "Set this from ./infra/preflight.sh; Kapsule keeps only the last three minors."
+  type        = string
+  default     = "1.36"
+}
+
+variable "cni" {
+  type    = string
+  default = "cilium"
+}
+
+# Whether a destroy may take this plane's persistent volumes with it. Default
+# false, because on a plane holding tenant data it must not. An ephemeral plane
+# wants true, or every teardown leaves detached volumes billing behind it.
+variable "delete_additional_resources" {
+  type    = bool
+  default = false
+}
+
+variable "create_registry" {
+  description = "Create a registry namespace in this region for this plane's images."
+  type        = bool
+  default     = true
+}
+
+variable "min_nodes" {
+  type    = number
+  default = 1
+}
+
+# The autoscaler ceiling, which is what actually bounds the bill.
+variable "max_nodes" {
+  type    = number
+  default = 10
+}

@@ -5,6 +5,27 @@
 # to match whichever plane they are standing in and walk straight through.
 #
 # The label is a security boundary. Only the reconciler may write it.
+#
+# NOTE WHAT IS NOT IN THE EXCLUDE LIST BELOW: there is no bootstrap exemption,
+# and no cluster-admin exemption. Exactly one identity in the cluster can write
+# this label, and an operator holding the cluster's admin credential is not it.
+#
+# This policy used to exempt a second identity, `sovereignty-bootstrap`,
+# because Terraform stamped the label when it created tenant namespaces. Two
+# problems with that, and the second is the one that matters:
+#
+#   - The exemption was the attack surface. Anything that could authenticate as
+#     that ServiceAccount could forge a jurisdiction. In this repo's own kind
+#     demo that SA was bound to cluster-admin for convenience, which voided the
+#     policy by a different route than the one warned about below.
+#   - It existed to accommodate a writer that should not have existed.
+#     Terraform no longer writes the label at all: it creates the namespace and
+#     the in-plane reconciler stamps the jurisdiction from the cluster's own
+#     identity. Removing the writer removed the need for the exemption.
+#
+# The window between "namespace created" and "jurisdiction projected" is closed
+# by the second rule of residency-namespace-vs-plane, which denies every pod in
+# a namespace that carries a tenant label without a matching jurisdiction.
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:
@@ -24,14 +45,19 @@ spec:
               operations: [CREATE, UPDATE]
       exclude:
         any:
-          # The reconciler itself.
+          # The reconciler. The only writer.
+          #
+          # DO NOT add `clusterRoles: [cluster-admin]` here, and do not add a
+          # second ServiceAccount for whatever tool finds itself refused. Both
+          # void the policy: the label becomes writable by the people it exists
+          # to stop, and the residency comparison then has an attacker-supplied
+          # left-hand side. If a tool needs this label written, the answer is
+          # for it to create the object without the label and let the
+          # reconciler project it.
           - subjects:
               - kind: ServiceAccount
                 name: sovereignty-reconciler
                 namespace: sovereignty-system
-          # Terraform bootstraps the first namespaces before the reconciler
-          # exists. Narrow this to your CI identity in a real deployment.
-          - clusterRoles: [cluster-admin]
       preconditions:
         all:
           - key: '{{ request.object.metadata.labels."sovereignty.liquidreply.io/jurisdiction" || '''' }}'
