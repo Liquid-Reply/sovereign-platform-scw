@@ -2,7 +2,7 @@ SHELL := /usr/bin/env bash
 ROOT  := $(shell pwd)
 
 .PHONY: help audit prove score fmt validate kind-up kind-down demo clean
-.PHONY: kind-lib-test test
+.PHONY: kind-lib-test audit-test test
 
 help:
 	@echo "audit      structured JSON audit of the manifests in this repo"
@@ -17,7 +17,8 @@ help:
 	@echo "kind-lib-test     unit-test the readiness gate (no cluster needed)"
 	@echo "check-kyverno     kind and the Helm chart install the same Kyverno"
 	@echo "check-locks       every Terraform root locks the same provider versions"
-	@echo "test              audit + kind-lib-test + check-locks + reconciler-test"
+	@echo "audit-test        unit-test the audit's cluster-mode answers (no cluster needed)"
+	@echo "test              audit + audit-test + kind-lib-test + check-locks + reconciler-test"
 	@echo "kind-up-full      build+load the reconciler, then bring both planes up"
 	@echo "preflight         check a Scaleway account before applying (read-only)"
 	@echo "reconciler-push   cross-build for amd64 and push to a plane's registry"
@@ -45,7 +46,10 @@ kind-up:
 
 # Everything that needs neither a cluster nor cloud credentials. This is what
 # CI runs.
-test: audit kind-lib-test check-locks reconciler-test
+test: audit audit-test kind-lib-test check-locks reconciler-test
+
+audit-test:
+	@./audits/audit_test.sh
 
 kind-lib-test:
 	@./kind/lib_test.sh

@@ -25,8 +25,14 @@ jobs:
       - name: Sovereignty score
         run: ./audits/audit.sh --from-dir . | jq -f audits/score.jq
 
-      - name: Prove telemetry stays in-plane
+      - name: No tenant declares telemetry leaving its plane
         run: ./audits/prove-no-telemetry-leak.sh
+
+      # Cluster mode's telemetry answer and citations, driven from fixture
+      # snapshots: a plane running no Prometheus must read "no telemetry stack",
+      # not "in-plane: true", and no cluster citation may look like a file path.
+      - name: Audit cluster-mode answers
+        run: ./audits/audit_test.sh
 
       # An audit that finds nothing must not report success. With zero tenants
       # the FAIL count is zero, which the exit test used to read as a pass.

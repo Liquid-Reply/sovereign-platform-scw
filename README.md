@@ -190,7 +190,7 @@ run.
 nodes, no Flux repo. Kyverno alone is four deployments, and stacking
 kube-prometheus-stack on two DEV1-M nodes risks pods stuck Pending -- which
 reads like a Terraform failure and is not one. Telemetry goes on in its own
-apply (step 6), so a failure there is unambiguous. The file is deliberately
+apply (step 7), so a failure there is unambiguous. The file is deliberately
 *not* `*.auto.tfvars`: auto-loading it would silently keep telemetry off
 forever, and whether telemetry runs inside the plane is something this repo
 claims to answer.
@@ -266,20 +266,57 @@ context only, and says so on stderr. It used to scan *every* context in the
 kubeconfig, which meant an audit of one plane reached into unrelated clusters,
 and two clusters claiming the same jurisdiction overwrote each other in the
 snapshot. A report that names jurisdictions cannot be assembled from clusters
-the operator did not mean to include.
+the operator did not mean to include. For the same reason Tenants and policies
+are read from the *first* `--context`, by name, rather than from whatever the
+kubeconfig's current context happens to be.
+
+Citations in cluster mode name the object that was audited, not a file:
+
+```
+cluster://admin@sovereignty-data-fr/tenants.sovereignty.liquidreply.io/team-research@48213#spec.jurisdiction.primary
+```
+
+-- context, resource, name, the `resourceVersion` that was read, and the field.
+A reader can check it with a `get` against that context; if the
+`resourceVersion` has moved on, the object has changed since the audit. The
+report's `source` lists the clusters read and `sourceKind` says `cluster`, so a
+cluster citation cannot be mistaken for a path in this repo. `--from-dir` keeps
+`file:line`, which is true there.
 
 It also exits 2, not 0, when it audits zero tenants. With no tenants the FAIL
 count is zero as well, so the old exit test called that a pass -- and in cluster
 mode that is the likely case rather than a corner one, because the CRD may not
 be applied yet or the context may be the wrong cluster.
 
-**7. Telemetry, once the plane is green.** Dropping the var-file turns
-observability back on, and this is the apply that proves the in-plane telemetry
-claim on real infrastructure:
+**7. Telemetry, optional.** The live FR and NL planes run without it: for a
+demo of residency enforcement it adds cost and proves little, and the audit
+says so rather than passing it (see below). To turn it on, keep the var-file
+and override the one value:
 
 ```bash
-terraform apply
+terraform plan -var-file=first-apply.tfvars -var observability_enabled=true -out=obs.tfplan
+terraform apply obs.tfplan      # the plan should add one helm_release and change nothing else
 ```
+
+Do not simply drop the var-file. It carries more than the telemetry switch:
+without it `max_nodes` returns to the module default of 10 and
+`delete_additional_resources` to `false`, so the same apply would raise the
+bill's ceiling and make the next teardown leave volumes behind.
+
+What the audit reports either way, from the cluster rather than the Tenant:
+
+| Plane runs | `telemetryInPlane` | `prove-no-telemetry-leak.sh --from-cluster` |
+|---|---|---|
+| Prometheus, no `remoteWrite` | `true` (observed) | exit 0 |
+| Prometheus with a `remoteWrite` target | `false`, critical `TELEMETRY_REMOTE_WRITE` | exit 1 |
+| no Prometheus at all | `null`, info `TELEMETRY_NOT_RUNNING` | exit 2, inconclusive |
+
+The last row is the reason the table exists. It used to read `true`: the audit
+took the Tenant's `observability.inPlane`, which defaults to true, and a plane
+with no telemetry stack keeps everything in-plane by keeping nothing. A check
+that passes because there was nothing to check is the zero-tenants bug again.
+`--from-dir` can still only report what the Tenant declares, and labels it
+`telemetryBasis: declared`.
 
 Then `data-plane-nl`, with its own state and its own registry. The only
 difference between the two roots is one variable -- which is the argument the
@@ -449,9 +486,10 @@ Stated plainly, because a reference that overclaims is worse than none:
   that leaves unimplemented.
 - ~~**`--from-cluster` audit mode never run.**~~ Run against the live FR plane:
   2 PASS, 1 FAIL, exit 1 -- the FAIL being `team-frontend`, the NL tenant,
-  correctly reported as having no plane in this cluster. What it did expose is
-  tracked separately: its citations point into a temp snapshot that is deleted
-  before the report is read.
+  correctly reported as having no plane in this cluster. What it exposed, and
+  is now fixed: its citations pointed into a temp snapshot deleted before the
+  report was read -- and for a Tenant applied from stdin, at a repo path that
+  never existed. Cluster-mode citations now name the live object (below).
 - **Flux is installed but not pointed at anything.** The data-plane module
   installs the flux2 chart, and that is all: no `GitRepository`, no
   `Kustomization`. `git_repo_url` is accepted by the module and currently
@@ -460,13 +498,15 @@ Stated plainly, because a reference that overclaims is worse than none:
   sovereignty claim that depends on this -- that no credential for a plane
   exists outside it -- holds either way, because nothing pushes in; what is
   missing is the automation, not the boundary.
-- **The NL plane on Scaleway.** FR has been applied for real (see "Verified");
-  NL has not. The roots differ by one variable, so the remaining risk is
-  mostly whether `nl-ams` offers the same node type and Kubernetes version --
-  which is what `PLANES="fr nl" ./infra/preflight.sh` answers.
-- **`kube-prometheus-stack` on Scaleway.** The FR plane was applied with
-  `observability_enabled = false` to keep the first run small, so the in-plane
-  telemetry claim is still only demonstrated on kind.
+- ~~**The NL plane on Scaleway.**~~ Applied 2026-11-10, alongside FR. The
+  four-denial demo and the two-context audit have since run against both live
+  planes; "Verified" below still describes the FR-only run.
+- **Telemetry on any plane.** Both Scaleway planes run with
+  `observability_enabled = false`, by choice, and kind installs no Prometheus
+  at all -- so the in-plane telemetry claim has never been observed running,
+  anywhere. What exists is the Terraform (`remoteWrite = []`) and the Tenant
+  declarations. `audit.sh --from-cluster` reports exactly that:
+  `TELEMETRY_NOT_RUNNING`, and `telemetryInPlane: null` rather than `true`.
 - **The control-plane root.** `terraform validate` passes; nothing has been
   applied. ArgoCD on Scaleway is unverified.
 
@@ -494,7 +534,10 @@ whoever holds the second entry holds the label.
 The audit CLI is tested against the manifests in `--from-dir` mode, including
 its negative paths (missing integrity policy, DR outside jurisdiction,
 cross-border reads on a regulated tenant, telemetry leaving the plane, and a
-tenant pinned to a jurisdiction with no plane).
+tenant pinned to a jurisdiction with no plane). `audits/audit_test.sh` drives
+cluster mode's telemetry answer and citations from fixture snapshots:
+Prometheus present, remote-writing and absent, and no citation in a cluster
+report shaped like a file path.
 
 ### On Scaleway
 
