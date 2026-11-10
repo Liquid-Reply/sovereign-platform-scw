@@ -510,7 +510,7 @@ reconciler pulling from a registry in the same region.
 | The agent projects on real hardware | `projected jurisdiction … jurisdiction=fr` for both FR tenants |
 | Terraform does not fight the agent | with the policies installed, `terraform plan` leaves the tenant namespaces alone |
 
-Four things were wrong, and every one of them was invisible locally:
+Five things were wrong, and every one of them was invisible locally:
 
 - **`k8s_version = "1.32"` no longer exists.** Kapsule keeps the last three
   minors. `infra/preflight.sh` asks the API before anything is created; it is
@@ -524,6 +524,13 @@ Four things were wrong, and every one of them was invisible locally:
   kind pinned a release version, Terraform pinned a chart version, and a chart
   version does not reveal what it ships.
   `hack/check-kyverno-version.sh` now resolves one against the other.
+- **The planes locked different Scaleway providers**: FR on 2.88.0, NL and
+  the control plane on 2.83.0. `~> 2.66` permitted any 2.x, each root locked
+  whatever was current at its last `init`, and the lock files were gitignored
+  -- so two planes meant to differ by one variable were built by different
+  provider code while their HCL read identical. The locks are committed now,
+  and `hack/check-provider-locks.sh` (in `make test` and CI) fails when any
+  two roots lock a provider at different versions.
 - **Terraform and the reconciler both wrote the jurisdiction label**, Terraform
   as cluster-admin -- the identity `residency-label-integrity` exists to
   refuse. The plan wanted `managed-by: sovereignty-reconciler -> terraform`

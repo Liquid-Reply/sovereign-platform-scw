@@ -43,7 +43,7 @@ provider "registry.terraform.io/hashicorp/kubernetes" {
 
 provider "registry.terraform.io/scaleway/scaleway" {
   version     = "2.88.0"
-  constraints = "~> 2.66"
+  constraints = "~> 2.88"
   hashes = [
     "h1:kp0ZD9WAqscBKQUbewva4pypOp/a39+iHVvZl3xrwPE=",
     "zh:1e2fe730b88b984c23f64ac72c39e6d90de0cc381d9108294b84652241992c7b",

@@ -16,7 +16,8 @@ help:
 	@echo "reconciler-test   go vet + unit tests for the in-plane reconciler"
 	@echo "kind-lib-test     unit-test the readiness gate (no cluster needed)"
 	@echo "check-kyverno     kind and the Helm chart install the same Kyverno"
-	@echo "test              audit + kind-lib-test + reconciler-test"
+	@echo "check-locks       every Terraform root locks the same provider versions"
+	@echo "test              audit + kind-lib-test + check-locks + reconciler-test"
 	@echo "kind-up-full      build+load the reconciler, then bring both planes up"
 	@echo "preflight         check a Scaleway account before applying (read-only)"
 	@echo "reconciler-push   cross-build for amd64 and push to a plane's registry"
@@ -44,7 +45,7 @@ kind-up:
 
 # Everything that needs neither a cluster nor cloud credentials. This is what
 # CI runs.
-test: audit kind-lib-test reconciler-test
+test: audit kind-lib-test check-locks reconciler-test
 
 kind-lib-test:
 	@./kind/lib_test.sh
@@ -54,6 +55,11 @@ kind-lib-test:
 .PHONY: check-kyverno
 check-kyverno:
 	@./hack/check-kyverno-version.sh
+
+# No network: compares the committed .terraform.lock.hcl files with each other.
+.PHONY: check-locks
+check-locks:
+	@./hack/check-provider-locks.sh
 
 demo:
 	@./demo/deny-fr-to-nl.sh

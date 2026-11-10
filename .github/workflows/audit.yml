@@ -65,6 +65,12 @@ jobs:
           sudo chmod +x /usr/local/bin/yq
           ./hack/check-kyverno-version.sh
 
+      # versions.tf permits any Scaleway 2.x, so each root locks whatever was
+      # current when someone last ran init there. FR and NL drifted to
+      # different provider versions while their HCL stayed identical.
+      - name: Every Terraform root locks the same provider versions
+        run: ./hack/check-provider-locks.sh
+
       - name: Shell syntax
         run: |
           set -e
