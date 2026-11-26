@@ -11,8 +11,6 @@ GDPR-compliant. The workload is still refused.
 
 > "EU-compliant" is not an answer to "which jurisdiction?"
 
-Blog post: [`blog/eu-compliant-is-not-a-jurisdiction.md`](blog/eu-compliant-is-not-a-jurisdiction.md)
-
 ---
 
 ## Try it in two minutes, with no cloud account
@@ -54,7 +52,6 @@ kind/                     local two-plane substrate; lib.sh is unit-tested
 infra/modules/            kapsule-cluster, vcluster-fleet, data-plane, control-plane
 infra/envs/scaleway/      one root module per plane
 hack/                     version and lock-file guards run by `make test` and CI
-blog/                     the post this repo accompanies
 DEGRADATION.md            per-component survival horizon
 ```
 
