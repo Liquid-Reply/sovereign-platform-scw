@@ -1,8 +1,8 @@
 # sovereign-platform-scw
 
 A runnable reference for **jurisdiction as a first-class, member-state-granular
-field on a tenant** — reconciled into namespace labels, storage allow-lists,
-secret backends and telemetry routing, refused at admission, and provable by a
+field on a tenant** — reconciled into namespace labels, storage allow-lists
+and secret backends, refused at admission, and provable by a
 CLI that cites the manifests.
 
 The headline demo is an **intra-EU denial**: a regulated French tenant is
@@ -53,6 +53,8 @@ demo/                     the fr -> nl denial
 kind/                     local two-plane substrate; lib.sh is unit-tested
 infra/modules/            kapsule-cluster, vcluster-fleet, data-plane, control-plane
 infra/envs/scaleway/      one root module per plane
+hack/                     version and lock-file guards run by `make test` and CI
+blog/                     the post this repo accompanies
 DEGRADATION.md            per-component survival horizon
 ```
 
@@ -186,14 +188,11 @@ targeted here is a pure Scaleway resource, so this run needs no working
 `kubernetes` or `helm` provider -- which is the entire reason it is a separate
 run.
 
-`first-apply.tfvars` keeps run 1 lean: `observability_enabled = false`, two
-nodes, no Flux repo. Kyverno alone is four deployments, and stacking
-kube-prometheus-stack on two DEV1-M nodes risks pods stuck Pending -- which
-reads like a Terraform failure and is not one. Telemetry goes on in its own
-apply (step 7), so a failure there is unambiguous. The file is deliberately
-*not* `*.auto.tfvars`: auto-loading it would silently keep telemetry off
-forever, and whether telemetry runs inside the plane is something this repo
-claims to answer.
+`first-apply.tfvars` keeps run 1 lean: two nodes, an autoscaler ceiling of
+four, no Flux repo. Keep passing it on later applies: without it `max_nodes`
+returns to the module default of 10 and `delete_additional_resources` to
+`false`, which raises the bill's ceiling and makes the next teardown leave
+volumes behind.
 
 **2. Push the reconciler into *this plane's* registry.** The default
 `reconciler_image` points at `ghcr.io/REPLACE-ME` and does not exist. Step 1
@@ -206,7 +205,7 @@ node replacement (see [`DEGRADATION.md`](DEGRADATION.md)).
 SCW_REGISTRY="$(terraform output -raw registry_endpoint)"
 docker login "$SCW_REGISTRY" -u nologin --password-stdin <<<"$SCW_SECRET_KEY"
 SCW_REGISTRY="$SCW_REGISTRY" make -C ../../../.. reconciler-push
-export TF_VAR_reconciler_image="$SCW_REGISTRY/sovereignty-reconciler:v0.2.0"
+export TF_VAR_reconciler_image="$SCW_REGISTRY/sovereignty-reconciler:v0.3.0"
 ```
 
 `reconciler-push` cross-builds for `linux/amd64`. Kapsule nodes are amd64, and
@@ -266,9 +265,14 @@ context only, and says so on stderr. It used to scan *every* context in the
 kubeconfig, which meant an audit of one plane reached into unrelated clusters,
 and two clusters claiming the same jurisdiction overwrote each other in the
 snapshot. A report that names jurisdictions cannot be assembled from clusters
-the operator did not mean to include. For the same reason Tenants and policies
-are read from the *first* `--context`, by name, rather than from whatever the
-kubeconfig's current context happens to be.
+the operator did not mean to include. For the same reason Tenants are read
+from the *first* `--context`, by name, rather than from whatever the
+kubeconfig's current context happens to be -- and each plane's Kyverno
+policies are read from that plane, so a tenant is judged by the enforcement in
+its own jurisdiction. (They used to be read once and credited to every plane:
+a missing or weakened policy on NL was invisible whenever FR was the context
+read.) Each entry in the report's `planes` carries its own `policies` and
+`policiesOrigin`.
 
 Citations in cluster mode name the object that was audited, not a file:
 
@@ -288,41 +292,11 @@ count is zero as well, so the old exit test called that a pass -- and in cluster
 mode that is the likely case rather than a corner one, because the CRD may not
 be applied yet or the context may be the wrong cluster.
 
-**7. Telemetry, optional.** The live FR and NL planes run without it: for a
-demo of residency enforcement it adds cost and proves little, and the audit
-says so rather than passing it (see below). To turn it on, keep the var-file
-and override the one value:
-
-```bash
-terraform plan -var-file=first-apply.tfvars -var observability_enabled=true -out=obs.tfplan
-terraform apply obs.tfplan      # the plan should add one helm_release and change nothing else
-```
-
-Do not simply drop the var-file. It carries more than the telemetry switch:
-without it `max_nodes` returns to the module default of 10 and
-`delete_additional_resources` to `false`, so the same apply would raise the
-bill's ceiling and make the next teardown leave volumes behind.
-
-What the audit reports either way, from the cluster rather than the Tenant:
-
-| Plane runs | `telemetryInPlane` | `prove-no-telemetry-leak.sh --from-cluster` |
-|---|---|---|
-| Prometheus, no `remoteWrite` | `true` (observed) | exit 0 |
-| Prometheus with a `remoteWrite` target | `false`, critical `TELEMETRY_REMOTE_WRITE` | exit 1 |
-| no Prometheus at all | `null`, info `TELEMETRY_NOT_RUNNING` | exit 2, inconclusive |
-
-The last row is the reason the table exists. It used to read `true`: the audit
-took the Tenant's `observability.inPlane`, which defaults to true, and a plane
-with no telemetry stack keeps everything in-plane by keeping nothing. A check
-that passes because there was nothing to check is the zero-tenants bug again.
-`--from-dir` can still only report what the Tenant declares, and labels it
-`telemetryBasis: declared`.
-
 Then `data-plane-nl`, with its own state and its own registry. The only
 difference between the two roots is one variable -- which is the argument the
 whole repo is making, so it is worth doing second rather than never.
 
-**8. Tearing the plane down, which is part of the claim.** "The data can be
+**7. Tearing the plane down, which is part of the claim.** "The data can be
 removed from this jurisdiction" is an assertion about this step, so it gets a
 step rather than an afterthought.
 
@@ -391,7 +365,7 @@ Each plane keeps its own state. Three reasons, in order of importance:
 | Applied by Terraform | Applied by kubectl / ArgoCD |
 |---|---|
 | Kapsule clusters, node pools, VPC | `crds/tenant.yaml` |
-| Helm: Kyverno, ArgoCD, cert-manager, kube-prometheus-stack | `policies/*.yaml` |
+| Helm: Kyverno, ArgoCD, cert-manager | `policies/*.yaml` |
 | `plane-identity` ConfigMap (derived from the region) | `tenants/*.yaml` |
 | Tenant namespaces, quotas, network policies | |
 
@@ -490,6 +464,8 @@ Stated plainly, because a reference that overclaims is worse than none:
   is now fixed: its citations pointed into a temp snapshot deleted before the
   report was read -- and for a Tenant applied from stdin, at a repo path that
   never existed. Cluster-mode citations now name the live object (below).
+  Once the NL plane existed, the same audit over both contexts reported 3 PASS
+  and 0 critical findings.
 - **Flux is installed but not pointed at anything.** The data-plane module
   installs the flux2 chart, and that is all: no `GitRepository`, no
   `Kustomization`. `git_repo_url` is accepted by the module and currently
@@ -499,16 +475,16 @@ Stated plainly, because a reference that overclaims is worse than none:
   exists outside it -- holds either way, because nothing pushes in; what is
   missing is the automation, not the boundary.
 - ~~**The NL plane on Scaleway.**~~ Applied 2026-11-10, alongside FR. The
-  four-denial demo and the two-context audit have since run against both live
-  planes; "Verified" below still describes the FR-only run.
-- **Telemetry on any plane.** Both Scaleway planes run with
-  `observability_enabled = false`, by choice, and kind installs no Prometheus
-  at all -- so the in-plane telemetry claim has never been observed running,
-  anywhere. What exists is the Terraform (`remoteWrite = []`) and the Tenant
-  declarations. `audit.sh --from-cluster` reports exactly that:
-  `TELEMETRY_NOT_RUNNING`, and `telemetryInPlane: null` rather than `true`.
+  four-denial demo and the two-context audit have run against both live
+  planes; see "Verified -- On Scaleway" below.
 - **The control-plane root.** `terraform validate` passes; nothing has been
   applied. ArgoCD on Scaleway is unverified.
+- **Network egress.** The only network policy on a tenant namespace blocks the
+  cloud metadata address and allows every other destination, so a pod can send
+  data to any country. `crossBorderReads` is checked as a declaration only. The
+  planes already run Cilium, so the next step is default-deny egress per tenant
+  namespace, an in-jurisdiction `toFQDNs` allow-list, and Hubble flow logs as
+  audit evidence.
 
 ## Verified
 
@@ -533,16 +509,50 @@ whoever holds the second entry holds the label.
 
 The audit CLI is tested against the manifests in `--from-dir` mode, including
 its negative paths (missing integrity policy, DR outside jurisdiction,
-cross-border reads on a regulated tenant, telemetry leaving the plane, and a
-tenant pinned to a jurisdiction with no plane). `audits/audit_test.sh` drives
-cluster mode's telemetry answer and citations from fixture snapshots:
-Prometheus present, remote-writing and absent, and no citation in a cluster
-report shaped like a file path.
+cross-border reads on a regulated tenant, and a tenant pinned to a jurisdiction
+with no plane). `audits/audit_test.sh` drives cluster mode's citations and
+per-plane policies from fixture snapshots: no citation in a cluster report
+shaped like a file path, and each tenant judged by its own plane's policies.
 
 ### On Scaleway
 
-The FR plane has been applied for real: Kapsule in `fr-par`, two tenants, the
-reconciler pulling from a registry in the same region.
+Two planes have been applied for real, on 2026-11-10: `sovereignty-data-fr`
+(Kapsule in `fr-par`, regulator ANSSI) and `sovereignty-data-nl` (Kapsule in
+`nl-ams`, regulator Autoriteit Persoonsgegevens). Same provider, same contract,
+both in the EU -- and they still refuse each other's tenants. Both were torn
+down on 2026-11-25 with the teardown step above, which left no volumes behind;
+the results below are from the live run.
+
+`demo/deny-fr-to-nl.sh`, pointed at both live clusters:
+
+| # | Scenario | Acting as | Result |
+|---|---|---|---|
+| 1 | FR tenant -> FR plane | `sovereignty-reconciler` | ADMITTED |
+| 2 | FR tenant -> NL plane | `sovereignty-reconciler` | DENIED by `residency-namespace-vs-plane` |
+| 3a | Forge the label in the NL plane | a tenant admin with real namespace-write RBAC | DENIED by `residency-label-integrity` |
+| 3b | The same write, no impersonation | the kubeconfig's cluster-admin | DENIED by `residency-label-integrity` |
+| 4 | Regulated tenant, DR in another member state | cluster-admin | DENIED by CEL in the CRD |
+
+The refusal in step 2, from Kyverno in Amsterdam:
+
+```
+RESIDENCY DENIED: namespace jurisdiction 'fr' does not match plane
+jurisdiction 'nl' (region nl-ams, regulator Autoriteit Persoonsgegevens).
+Both may be in the EU. "EU-compliant" is not an answer to "which
+jurisdiction?".
+```
+
+`./audits/audit.sh --from-cluster --context admin@sovereignty-data-fr --context
+admin@sovereignty-data-nl`: **3 tenants, 3 PASS, 0 FAIL, 0 critical findings**,
+both planes enumerated with their regions and regulators. An hour earlier, with
+only the FR plane up, the same command reported `team-frontend` as **FAIL /
+`NO_PLANE_IN_JURISDICTION`** -- pinned to `nl`, with no plane declaring that
+jurisdiction. It flipped to PASS when the NL plane came up. The report changed
+because the infrastructure changed, not because anyone edited it.
+
+What the FR plane established on its own, before NL existed: Kapsule in
+`fr-par`, two tenants, the reconciler pulling from a registry in the same
+region.
 
 | Behaviour | Evidence |
 |---|---|
@@ -612,11 +622,14 @@ with no admission control that looks perfectly healthy. The gate believes the
 Deployment, and on failure prints the PodReady condition next to container
 readiness so the difference is visible.
 
-Two paths are still unexercised in a cluster, and the table deliberately does
-not claim them: the *create* branch of `ensureNamespace` (every namespace in
-that run already existed) and the plane-identity ConfigMap watch, which only
-fires when someone corrects a plane's jurisdiction. Both are covered by unit
-tests only.
+The *create* branch of `ensureNamespace` was exercised on the FR plane later
+the same day: a Tenant applied from stdin, absent from Terraform's `tenants`
+map, made the reconciler create `vcluster-team-probe` carrying both the
+jurisdiction and the tenant label -- so a reconciler-created namespace is
+covered by the fail-closed rule exactly as a Terraform-created one is. One path
+is still unexercised in a cluster, and the table deliberately does not claim
+it: the plane-identity ConfigMap watch, which only fires when someone corrects
+a plane's jurisdiction. It is covered by unit tests only.
 
 The Scaleway run also found the one bug the local demo could not: the agent
 reported Ready while its Tenant informer was failing. controller-runtime serves
@@ -648,10 +661,11 @@ so the agent and the schema cannot drift apart.
   vCluster Platform rather than composing with them. A jurisdiction-only CRD
   with a `tenantRef` into an existing tenancy engine may be the better shape.
   Kept for now because it matches the existing Terraform fleet.
-- **Storage classes are not unique per jurisdiction.** Scaleway names its
-  default `scw-bssd` in every region; the class is in-jurisdiction because it
-  is scoped to *this* cluster, not because of its name. The allow-list earns
-  its keep against classes added later that point at a remote backend.
+- **Storage classes share names across jurisdictions.** Scaleway uses the same
+  class names in every region, so a class is in-jurisdiction because it is
+  scoped to *this* cluster. The allow-list earns its keep against classes added
+  later that point at a remote backend. It currently names `scw-bssd`, a legacy
+  alias; Kapsule's default is now `sbs-default` (`multi-tenant-b74`).
 - **The CRD group** `sovereignty.liquidreply.io` is a placeholder. Change it,
   and `label_prefix` with it.
 

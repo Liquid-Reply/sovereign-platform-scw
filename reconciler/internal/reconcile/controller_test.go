@@ -33,7 +33,6 @@ func TestEveryReasonMatchesTheCRDPattern(t *testing.T) {
 		CodeUnknownDataClass,
 		CodeDROutsideJurisdiction,
 		CodeCrossBorderReads,
-		CodeTelemetryLeaves,
 		// Not a Decide code: the controller invents this one when the
 		// namespace write fails.
 		"ProjectionFailed",
@@ -70,7 +69,6 @@ func TestReasonsAreReadable(t *testing.T) {
 		CodeUnknownDataClass:      "UnknownDataclass",
 		CodeDROutsideJurisdiction: "DrOutsideJurisdiction",
 		CodeCrossBorderReads:      "CrossBorderReadsOnRegulated",
-		CodeTelemetryLeaves:       "TelemetryLeavesPlane",
 		"ProjectionFailed":        "ProjectionFailed",
 	}
 	for code, exp := range want {

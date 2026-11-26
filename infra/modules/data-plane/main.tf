@@ -134,42 +134,6 @@ module "fleet" {
   ]
 }
 
-# In-plane observability. Nothing here is configured to remote-write anywhere:
-# that absence is the sovereignty property, and prove-no-telemetry-leak.sh is
-# what checks it stays absent.
-resource "helm_release" "observability" {
-  count = var.observability_enabled ? 1 : 0
-
-  name             = "kube-prometheus-stack"
-  namespace        = "observability"
-  create_namespace = true
-  repository       = "https://prometheus-community.github.io/helm-charts"
-  chart            = "kube-prometheus-stack"
-  version          = var.kube_prometheus_stack_version
-
-  wait    = true
-  timeout = 900
-
-  values = [
-    yamlencode({
-      prometheus = {
-        prometheusSpec = {
-          # Intentionally empty. A remoteWrite target outside this plane would
-          # export tenant telemetry across a jurisdiction boundary.
-          remoteWrite = []
-          externalLabels = {
-            jurisdiction = var.jurisdiction
-            region       = local.here.region
-          }
-        }
-      }
-      grafana = { enabled = true }
-    })
-  ]
-
-  depends_on = [module.cluster]
-}
-
 # External Secrets. Two reasons it is not optional in practice:
 #   1. residency-secretstore.yaml cannot be admitted without the CRD.
 #   2. the whole point is a per-jurisdiction secret backend inside the boundary.

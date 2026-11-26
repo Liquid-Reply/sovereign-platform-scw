@@ -1,5 +1,5 @@
-# Unregulated tenant. Any EU jurisdiction is acceptable, DR may differ from
-# primary. Exists to prove the policies are not simply denying everything.
+# Unregulated tenant pinned to NL; its DR copy may sit in another member state.
+# Only the NL plane admits it, which shows the policies admit valid tenants too.
 apiVersion: sovereignty.liquidreply.io/v1alpha1
 kind: Tenant
 metadata:
@@ -10,6 +10,4 @@ spec:
     primary: nl
     dr: fr
     crossBorderReads: false
-  observability:
-    inPlane: true
   dataClass: internal

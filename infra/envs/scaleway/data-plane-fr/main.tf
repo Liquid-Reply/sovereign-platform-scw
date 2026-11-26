@@ -31,7 +31,6 @@ module "data_plane" {
   node_count            = var.node_count
   min_nodes             = var.min_nodes
   max_nodes             = var.max_nodes
-  observability_enabled = var.observability_enabled
   git_repo_url          = var.git_repo_url
   git_revision          = var.git_revision
   reconciler_image      = var.reconciler_image

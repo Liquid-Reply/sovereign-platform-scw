@@ -19,6 +19,4 @@ spec:
     primary: fr
     dr: nl          # <-- the violation: NL is EU, and still not permitted
     crossBorderReads: false
-  observability:
-    inPlane: true
   dataClass: regulated

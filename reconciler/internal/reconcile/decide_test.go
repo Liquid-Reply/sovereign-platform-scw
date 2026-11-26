@@ -30,8 +30,6 @@ func tenant(name string, mutate func(*v1alpha1.Tenant)) *v1alpha1.Tenant {
 	return t
 }
 
-func boolPtr(b bool) *bool { return &b }
-
 func TestDecide(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -82,24 +80,6 @@ func TestDecide(t *testing.T) {
 			plane:      "fr",
 			wantAction: ActionReject,
 			wantCode:   CodeCrossBorderReads,
-		},
-		{
-			name: "telemetry leaving the plane is rejected",
-			tenant: tenant("team-observed", func(x *v1alpha1.Tenant) {
-				x.Spec.Observability.InPlane = boolPtr(false)
-			}),
-			plane:      "fr",
-			wantAction: ActionReject,
-			wantCode:   CodeTelemetryLeaves,
-		},
-		{
-			name: "absent observability defaults to in-plane and is allowed",
-			tenant: tenant("team-default", func(x *v1alpha1.Tenant) {
-				x.Spec.Observability.InPlane = nil
-			}),
-			plane:      "fr",
-			wantAction: ActionProject,
-			wantCode:   CodeOK,
 		},
 		{
 			name: "eu is not a jurisdiction",

@@ -1,19 +1,6 @@
 # Values for the FIRST apply of the FR plane, passed explicitly:
 #
 #   terraform apply -var-file=first-apply.tfvars
-#
-# Not named *.auto.tfvars on purpose. An auto-loaded file would keep telemetry
-# switched off for every later apply without anyone noticing, and "is telemetry
-# running inside this plane" is a question this repo claims to answer.
-#
-# Drop the -var-file on the apply that turns observability on.
-
-# Kyverno alone is four deployments; the reconciler, External Secrets and Flux
-# follow. Adding kube-prometheus-stack on top of two DEV1-M nodes (3 vCPU,
-# 4 GB each) risks pods stuck Pending, which reads like a Terraform failure and
-# is not one. Bring the plane up first, then add telemetry as its own apply so
-# that a failure there is unambiguous.
-observability_enabled = false
 
 # Confirm these two against ./infra/preflight.sh before applying -- Kapsule
 # carries only the last three Kubernetes minors, and node-type availability is

@@ -66,21 +66,6 @@ variable "kyverno_chart_version" {
   default     = "3.3.4"
 }
 
-variable "observability_enabled" {
-  description = <<-EOT
-    Run Prometheus inside this plane. Deliberately in-plane rather than a
-    separate observability plane: telemetry is a component that touches tenant
-    data, and keeping it here means it never crosses the boundary at all.
-  EOT
-  type        = bool
-  default     = true
-}
-
-variable "kube_prometheus_stack_version" {
-  type    = string
-  default = "62.7.0"
-}
-
 variable "node_type" {
   type    = string
   default = "DEV1-M"
@@ -156,7 +141,7 @@ variable "reconciler_enabled" {
 variable "reconciler_image" {
   description = "Prefer a registry inside this jurisdiction; see DEGRADATION.md on image pulls."
   type        = string
-  default     = "ghcr.io/REPLACE-ME/sovereignty-reconciler:v0.2.0"
+  default     = "ghcr.io/REPLACE-ME/sovereignty-reconciler:v0.3.0"
 }
 
 variable "k8s_version" {

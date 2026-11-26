@@ -33,8 +33,8 @@ override.tf.json
 !*.tfvars.example
 
 # ...except the committed, secret-free ones the runbook actually tells you to
-# pass. first-apply.tfvars holds a Kubernetes version, a node type and
-# observability_enabled; the README's step 1 says `-var-file=first-apply.tfvars`,
+# pass. first-apply.tfvars holds a Kubernetes version and a node type; the
+# README's step 1 says `-var-file=first-apply.tfvars`,
 # so a blanket *.tfvars rule means the documented command references a file that
 # is not in the repo.
 !first-apply.tfvars

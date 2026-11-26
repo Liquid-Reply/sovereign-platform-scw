@@ -53,12 +53,6 @@ variable "node_count" {
   default = 2
 }
 
-variable "observability_enabled" {
-  description = "In-plane Prometheus. Keeping telemetry here is what makes auditor question 1 answerable."
-  type        = bool
-  default     = true
-}
-
 variable "git_repo_url" {
   description = "Repository Flux pulls from. The plane dials out to this and nothing else."
   type        = string
@@ -73,7 +67,7 @@ variable "git_revision" {
 variable "reconciler_image" {
   description = "Prefer a registry inside this jurisdiction; see DEGRADATION.md."
   type        = string
-  default     = "ghcr.io/REPLACE-ME/sovereignty-reconciler:v0.2.0"
+  default     = "ghcr.io/REPLACE-ME/sovereignty-reconciler:v0.3.0"
 }
 
 variable "k8s_version" {

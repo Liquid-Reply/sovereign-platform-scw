@@ -101,16 +101,6 @@ spec:
                   x-kubernetes-validations:
                     - rule: "!has(self.dr) || self.dr != '' "
                       message: dr, when set, must name a member state
-                observability:
-                  type: object
-                  properties:
-                    inPlane:
-                      type: boolean
-                      description: >-
-                        When true, telemetry is collected by the in-plane stack
-                        and never crosses the plane boundary.
-                      default: true
-                  default: {inPlane: true}
                 dataClass:
                   type: string
                   description: >-

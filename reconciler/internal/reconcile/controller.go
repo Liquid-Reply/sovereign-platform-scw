@@ -89,12 +89,23 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, nil
 
 	case ActionProject:
-		if err := r.ensureNamespace(ctx, d); err != nil {
+		wrote, err := r.ensureNamespace(ctx, d)
+		if err != nil {
 			r.setCondition(ctx, &t, metav1.ConditionFalse, "ProjectionFailed", err.Error(), "")
 			return ctrl.Result{}, err
 		}
-		l.Info("projected jurisdiction", "tenant", t.Name,
-			"namespace", d.Namespace, "jurisdiction", id.Jurisdiction)
+		// The info line is the record of who wrote the jurisdiction label, so
+		// it is logged only when a write happened. The reconciler's own re-add
+		// after a label strip triggers a second reconcile that finds the label
+		// already correct; logging "projected" there reported a write that
+		// never took place.
+		if wrote {
+			l.Info("projected jurisdiction", "tenant", t.Name,
+				"namespace", d.Namespace, "jurisdiction", id.Jurisdiction)
+		} else {
+			l.V(1).Info("jurisdiction already projected", "tenant", t.Name,
+				"namespace", d.Namespace, "jurisdiction", id.Jurisdiction)
+		}
 		r.setCondition(ctx, &t, metav1.ConditionTrue, d.Code, d.Message, id.Jurisdiction)
 		return ctrl.Result{}, nil
 	}
@@ -108,7 +119,10 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 //
 // Only the three labels this agent owns are written. Everything else on the
 // namespace is left untouched, so a merge patch is used rather than an update.
-func (r *TenantReconciler) ensureNamespace(ctx context.Context, d Decision) error {
+//
+// It reports whether it wrote to the API server: true for a create or a patch,
+// false when the namespace already carried every label.
+func (r *TenantReconciler) ensureNamespace(ctx context.Context, d Decision) (bool, error) {
 	var ns corev1.Namespace
 	err := r.Get(ctx, types.NamespacedName{Name: d.Namespace}, &ns)
 
@@ -119,13 +133,18 @@ func (r *TenantReconciler) ensureNamespace(ctx context.Context, d Decision) erro
 				Labels: d.Labels,
 			},
 		}
-		if err := r.Create(ctx, &ns); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("creating namespace %s: %w", d.Namespace, err)
+		if err := r.Create(ctx, &ns); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				// Someone else created it between the read and the create;
+				// the next reconcile labels it.
+				return false, nil
+			}
+			return false, fmt.Errorf("creating namespace %s: %w", d.Namespace, err)
 		}
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return fmt.Errorf("reading namespace %s: %w", d.Namespace, err)
+		return false, fmt.Errorf("reading namespace %s: %w", d.Namespace, err)
 	}
 
 	// Already correct? Do nothing, so a steady state produces no API writes.
@@ -137,7 +156,7 @@ func (r *TenantReconciler) ensureNamespace(ctx context.Context, d Decision) erro
 		}
 	}
 	if !drift {
-		return nil
+		return false, nil
 	}
 
 	patch := client.MergeFrom(ns.DeepCopy())
@@ -148,9 +167,9 @@ func (r *TenantReconciler) ensureNamespace(ctx context.Context, d Decision) erro
 		ns.Labels[k] = v
 	}
 	if err := r.Patch(ctx, &ns, patch); err != nil {
-		return fmt.Errorf("labelling namespace %s: %w", d.Namespace, err)
+		return false, fmt.Errorf("labelling namespace %s: %w", d.Namespace, err)
 	}
-	return nil
+	return true, nil
 }
 
 func (r *TenantReconciler) setCondition(
@@ -159,13 +178,18 @@ func (r *TenantReconciler) setCondition(
 ) {
 	// Reason must be a valid CamelCase-ish token; the finding codes are
 	// SCREAMING_SNAKE, which the API server rejects. Normalise.
-	meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{
+	changed := meta.SetStatusCondition(&t.Status.Conditions, metav1.Condition{
 		Type:               ConditionProjected,
 		Status:             status,
 		Reason:             sanitiseReason(reason),
 		Message:            message,
 		ObservedGeneration: t.Generation,
 	})
+	// A steady state writes nothing, here as for the namespace.
+	if !changed && t.Status.ObservedGeneration == t.Generation &&
+		t.Status.ProjectedJurisdiction == projected {
+		return
+	}
 	t.Status.ObservedGeneration = t.Generation
 	t.Status.ProjectedJurisdiction = projected
 

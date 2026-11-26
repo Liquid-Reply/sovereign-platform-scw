@@ -15,7 +15,6 @@ Assume the control plane is gone at **T+0**. It does not come back.
 | **Image pulls on node replacement** | **Yes, until a node is replaced** | **First node churn** | **In-plane registry mirror (Zot or Harbor)** |
 | Workload TLS | Yes | Cert lifetime (cert-manager default 90d) | Per-plane intermediate CA, issued in-plane |
 | Secret refresh | Yes | ESO `refreshInterval` | Per-jurisdiction ESO backend inside the boundary |
-| Telemetry | Yes | Never | Observability runs in-plane; nothing crosses the boundary |
 | Cross-plane aggregation / portal | No | T+0 | Accepted loss. It is a convenience layer |
 
 ## The row that matters
@@ -64,7 +63,6 @@ not the whole design:
 | Row | v0 status |
 |---|---|
 | Running workloads survive | **Implemented.** Real Kapsule clusters per jurisdiction |
-| Telemetry stays in-plane | **Implemented.** `kube-prometheus-stack` per plane, `remoteWrite: []` |
 | Cross-plane aggregation is absent | **Implemented**, by not building it |
 | Reconciliation survives | **Implemented.** Flux + reconciler run in-plane, pull-only |
 | No central plane credentials | **Implemented.** Control plane stores no data-plane kubeconfig |
@@ -74,9 +72,8 @@ not the whole design:
 | Jurisdiction projected continuously | **Implemented.** reconciler/ watches Tenants in-plane |
 | Per-jurisdiction ESO backend | Allow-list is enforced; the backends are not provisioned |
 
-So v0's honest horizon is: **workloads run indefinitely, telemetry keeps
-working, reconciliation of existing state keeps working (because it is
-pull-based and in-plane), and everything else degrades at T+0 or at first node
+So v0's honest horizon is: **workloads run indefinitely, reconciliation of
+existing state keeps working (because it is pull-based and in-plane), and everything else degrades at T+0 or at first node
 churn.**
 
 The pull model is what moved reconciliation out of the T+0 column. With a

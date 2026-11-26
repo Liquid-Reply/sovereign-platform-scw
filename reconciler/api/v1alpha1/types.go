@@ -71,29 +71,11 @@ type Jurisdiction struct {
 	CrossBorderReads bool `json:"crossBorderReads,omitempty"`
 }
 
-// Observability controls where this tenant's telemetry goes.
-type Observability struct {
-	// InPlane keeps telemetry inside the data plane. Pointer so that an
-	// explicit false is distinguishable from an absent field -- conflating the
-	// two is how a telemetry-leaking tenant comes to look compliant.
-	InPlane *bool `json:"inPlane,omitempty"`
-}
-
 // TenantSpec is the desired state of a Tenant.
 type TenantSpec struct {
-	TenancyTier   string        `json:"tenancyTier,omitempty"`
-	Jurisdiction  Jurisdiction  `json:"jurisdiction"`
-	Observability Observability `json:"observability,omitempty"`
-	DataClass     string        `json:"dataClass"`
-}
-
-// TelemetryInPlane reports whether telemetry stays in the plane, defaulting to
-// true only when the field is genuinely absent.
-func (s TenantSpec) TelemetryInPlane() bool {
-	if s.Observability.InPlane == nil {
-		return true
-	}
-	return *s.Observability.InPlane
+	TenancyTier  string       `json:"tenancyTier,omitempty"`
+	Jurisdiction Jurisdiction `json:"jurisdiction"`
+	DataClass    string       `json:"dataClass"`
 }
 
 // TenantStatus is the observed state of a Tenant, as seen by one plane.
@@ -127,19 +109,9 @@ type TenantList struct {
 func (in *Jurisdiction) DeepCopyInto(out *Jurisdiction) { *out = *in }
 
 // DeepCopyInto copies the receiver into out.
-func (in *Observability) DeepCopyInto(out *Observability) {
-	*out = *in
-	if in.InPlane != nil {
-		v := *in.InPlane
-		out.InPlane = &v
-	}
-}
-
-// DeepCopyInto copies the receiver into out.
 func (in *TenantSpec) DeepCopyInto(out *TenantSpec) {
 	*out = *in
 	in.Jurisdiction.DeepCopyInto(&out.Jurisdiction)
-	in.Observability.DeepCopyInto(&out.Observability)
 }
 
 // DeepCopyInto copies the receiver into out.

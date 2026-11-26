@@ -2,16 +2,15 @@
 # Tests the audit's cluster-mode answers with no cluster, so it runs in CI.
 #
 # Cluster mode materialises live state into the same directory shape that
-# --from-dir reads, plus planes/<j>/telemetry.json for what it found in each
-# plane and .origin/ for which live object each file came from. So the
-# cluster-mode logic can be driven from fixture snapshots: only the kubectl
-# calls are out of reach, and the live planes cover those.
+# --from-dir reads, plus .origin/ for which live object each file came from.
+# So the cluster-mode logic can be driven from fixture snapshots: only the
+# kubectl calls are out of reach, and the live planes cover those.
 #
-# The two cases this exists for:
-#   - a plane running NO telemetry stack, once reported as "telemetry stays
-#     in-plane: true" -- a pass because there was nothing to check;
+# The cases this exists for:
 #   - citations into the deleted snapshot, which read like repo paths and,
-#     for a Tenant applied from stdin, named a file that never existed.
+#     for a Tenant applied from stdin, named a file that never existed;
+#   - one plane's policies credited to every plane, so a gap on NL was
+#     invisible whenever FR was the context read.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$HERE")"
@@ -23,65 +22,25 @@ check() { # <description> <expected> <actual>
   else fail=$((fail + 1)); echo "FAIL $1: expected '$2', got '$3'"; fi
 }
 
-# snapshot <name> <telemetry-json or "">  ->  a copy of the repo's manifests,
-# with that telemetry observation in every plane ("" = manifests only).
+# snapshot <name>  ->  a copy of the repo's manifests.
 snapshot() {
-  local d="$WORK/$1" p
+  local d="$WORK/$1"
   mkdir -p "$d"
   cp -R "$REPO/planes" "$REPO/policies" "$d/"
   mkdir -p "$d/tenants"; cp "$REPO"/tenants/*.yaml "$d/tenants/"
-  if [[ -n "$2" ]]; then
-    for p in "$d"/planes/*/; do echo "$2" > "$p/telemetry.json"; done
-  fi
   echo "$d"
 }
 
 # audit_rc <dir> -> exit status of the audit; the report lands in $WORK/out.json
 audit_rc() { local rc=0; "$HERE/audit.sh" --from-dir "$1" >"$WORK/out.json" 2>/dev/null || rc=$?; echo "$rc"; }
-prove_rc() { local rc=0; "$HERE/prove-no-telemetry-leak.sh" --from-dir "$1" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
-q1() { jq -r "[.tenants[].answers.q1_jurisdiction_of_every_component.$1] | unique | map(tostring) | join(\",\")" "$WORK/out.json"; }
 codes() { jq -r '[.tenants[].findings[].code] | unique | join(",")' "$WORK/out.json"; }
 
-d="$(snapshot declared "")"
+d="$(snapshot declared)"
 check "manifests only: audit passes"                 0 "$(audit_rc "$d")"
-check "manifests only: telemetryInPlane"             true "$(q1 telemetryInPlane)"
-check "manifests only: basis is declared"            declared "$(q1 telemetryBasis)"
-check "manifests only: prove passes"                 0 "$(prove_rc "$d")"
-
-d="$(snapshot inplane '{"observed":"present","prometheuses":["observability/kps"],"remoteWrite":[]}')"
-check "prometheus, no remote-write: audit passes"    0 "$(audit_rc "$d")"
-check "prometheus, no remote-write: in-plane"        true "$(q1 telemetryInPlane)"
-check "prometheus, no remote-write: basis observed"  observed "$(q1 telemetryBasis)"
-check "prometheus, no remote-write: no findings"     "" "$(codes)"
-check "prometheus, no remote-write: prove passes"    0 "$(prove_rc "$d")"
-
-d="$(snapshot remote '{"observed":"present","prometheuses":["observability/kps"],"remoteWrite":["https://metrics.example.com/api/v1/write"]}')"
-check "remote-write: audit fails"                    1 "$(audit_rc "$d")"
-check "remote-write: not in-plane"                   false "$(q1 telemetryInPlane)"
-check "remote-write: critical finding"               TELEMETRY_REMOTE_WRITE "$(codes)"
-check "remote-write: prove fails"                    1 "$(prove_rc "$d")"
-
-d="$(snapshot absent '{"observed":"absent","prometheuses":[],"remoteWrite":[]}')"
-check "no telemetry stack: audit still passes"       0 "$(audit_rc "$d")"
-check "no telemetry stack: telemetryInPlane is null" null "$(q1 telemetryInPlane)"
-check "no telemetry stack: info finding"             TELEMETRY_NOT_RUNNING "$(codes)"
-check "no telemetry stack: finding is info, not scored" info \
-  "$(jq -r '[.tenants[].findings[].severity] | unique | join(",")' "$WORK/out.json")"
-check "no telemetry stack: Q1 does not claim telemetry" 0 \
-  "$(jq '[.tenants[].answers.q1_jurisdiction_of_every_component.answer | select(test("telemetry all run"))] | length' "$WORK/out.json")"
-check "no telemetry stack: prove is inconclusive"    2 "$(prove_rc "$d")"
-
-# A tenant that declares telemetry leaving the plane must stay a leak on a
-# plane with no stack -- null would hide it.
-d="$(snapshot absent-leaky '{"observed":"absent","prometheuses":[],"remoteWrite":[]}')"
-yq e -i '.spec.observability.inPlane = false' "$d/tenants/team-research.yaml"
-audit_rc "$d" >/dev/null
-check "declared leak on empty plane: stays false" false \
-  "$(jq -r '.tenants[] | select(.name == "team-research") | .answers.q1_jurisdiction_of_every_component.telemetryInPlane' "$WORK/out.json")"
-check "declared leak on empty plane: prove fails"    1 "$(prove_rc "$d")"
+check "manifests only: no findings"                  "" "$(codes)"
 
 d="$WORK/empty"; mkdir -p "$d/tenants" "$d/planes" "$d/policies"
-check "zero tenants: prove is inconclusive"          2 "$(prove_rc "$d")"
+check "zero tenants: audit is inconclusive"          2 "$(audit_rc "$d")"
 
 # Citations in a cluster snapshot. The snapshot directory is deleted on exit, so
 # a file:line into it -- "tenants/team-x.yaml:9" -- reads like a path in this
@@ -105,7 +64,7 @@ cluster_snapshot() { # <dir>: add the .origin/ sidecars cluster mode writes
 }
 all_citations() { jq -r '[.. | objects | .citation? // empty] | .[]' "$WORK/out.json"; }
 
-d="$(snapshot cluster-cites "")"; cluster_snapshot "$d"
+d="$(snapshot cluster-cites)"; cluster_snapshot "$d"
 audit_rc "$d" >/dev/null
 check "cluster citations: none is a file path" 0 \
   "$(all_citations | grep -cv '^cluster://' || true)"
@@ -127,18 +86,58 @@ check "cluster citations: missing policy cites the collection read" \
   "$(jq -r '[.tenants[].findings[] | select(.code == "LABEL_FORGEABLE") | .citation] | unique | join(",")' "$WORK/out.json")"
 
 # And a field that sits on a specific line still gets its field path.
-d="$(snapshot cluster-dr "")"; cluster_snapshot "$d"
+d="$(snapshot cluster-dr)"; cluster_snapshot "$d"
 yq e -i '.spec.dataClass = "regulated" | .spec.jurisdiction.dr = "nl"' "$d/tenants/team-research.yaml"
 audit_rc "$d" >/dev/null
 check "cluster citations: DR finding cites the field" \
   "cluster://admin@sov-test/tenants.sovereignty.liquidreply.io/team-research@100#spec.jurisdiction.dr" \
   "$(jq -r '.tenants[].findings[] | select(.code == "DR_OUTSIDE_JURISDICTION") | .citation' "$WORK/out.json")"
 
-d="$(snapshot dir-cites "")"
+d="$(snapshot dir-cites)"
 audit_rc "$d" >/dev/null
 check "directory citations stay file:line" 0 \
   "$(all_citations | grep -Ecv '^[a-z/.-]+\.yaml:[0-9]+$|^policies/$' || true)"
 check "directory sourceKind" directory "$(jq -r .sourceKind "$WORK/out.json")"
+
+# Each tenant is judged by its OWN plane's policies. Cluster mode used to read
+# ClusterPolicies from one context and credit them to every plane, so a gap on
+# NL was invisible whenever FR was the context read.
+plane_policies() { # <dir> <j> [ctx]: give plane j its own copy of the policies
+  local d="$1" j="$2" ctx="${3:-}" f n
+  mkdir -p "$d/planes/$j/policies"; cp "$d"/policies/*.yaml "$d/planes/$j/policies/"
+  [[ -n "$ctx" ]] || return 0
+  mkdir -p "$d/.origin/planes/$j/policies"
+  for f in "$d/planes/$j/policies"/*.yaml; do
+    n="$(basename "$f" .yaml)"; echo "cluster://$ctx/clusterpolicies.kyverno.io/$n@400" > "$d/.origin/planes/$j/policies/$n.yaml"
+  done
+  echo "cluster://$ctx/clusterpolicies.kyverno.io" > "$d/.origin/planes/$j/policies/_collection"
+}
+codes_of() { jq -r --arg t "$1" '[.tenants[] | select(.name == $t) | .findings[].code] | unique | join(",")' "$WORK/out.json"; }
+
+d="$(snapshot per-plane)"
+plane_policies "$d" fr admin@sov-fr; plane_policies "$d" nl admin@sov-nl
+rm "$d/planes/nl/policies/residency-label-integrity.yaml"
+audit_rc "$d" >/dev/null
+check "per-plane: NL gap fails the NL tenant"          LABEL_FORGEABLE "$(codes_of team-frontend)"
+check "per-plane: NL gap does not touch FR tenants"    "" "$(codes_of team-data-platform)$(codes_of team-research)"
+check "per-plane: finding cites the NL plane's policies" "cluster://admin@sov-nl/clusterpolicies.kyverno.io" \
+  "$(jq -r '.tenants[] | select(.name == "team-frontend") | .findings[0].citation' "$WORK/out.json")"
+
+d="$(snapshot per-plane-exempt)"
+plane_policies "$d" fr; plane_policies "$d" nl
+yq e -i '.spec.rules[0].exclude.any[0].subjects += [{"kind":"ServiceAccount","name":"intruder","namespace":"default"}]' \
+  "$d/planes/nl/policies/residency-label-integrity.yaml"
+audit_rc "$d" >/dev/null
+check "per-plane: second label writer on NL is critical there" LABEL_WRITER_EXEMPTION "$(codes_of team-frontend)"
+check "per-plane: and only there"                      "" "$(codes_of team-data-platform)$(codes_of team-research)"
+check "per-plane: directory-mode plane cites its own dir" "planes/nl/policies/" \
+  "$(jq -r '.planes[] | select(.jurisdiction == "nl") | .policiesOrigin' "$WORK/out.json")"
+
+# With no plane in its jurisdiction there is no enforcement to inspect: one
+# critical finding, not that plus four claims about a policy set nobody read.
+d="$(snapshot no-plane)"; rm -rf "$d/planes/nl"
+audit_rc "$d" >/dev/null
+check "no plane: only NO_PLANE_IN_JURISDICTION"        NO_PLANE_IN_JURISDICTION "$(codes_of team-frontend)"
 
 echo "$pass passed, $fail failed"
 [[ "$fail" == "0" ]]

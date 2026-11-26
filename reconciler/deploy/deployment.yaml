@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: manager
-          image: ghcr.io/REPLACE-ME/sovereignty-reconciler:v0.2.0
+          image: ghcr.io/REPLACE-ME/sovereignty-reconciler:v0.3.0
           args:
             - --leader-elect
             # 'eu' is rejected at startup; these are member states.

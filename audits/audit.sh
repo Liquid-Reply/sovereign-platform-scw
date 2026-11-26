@@ -82,18 +82,17 @@ field_of() {
     primary:)          echo spec.jurisdiction.primary ;;
     dr:)               echo spec.jurisdiction.dr ;;
     crossBorderReads:) echo spec.jurisdiction.crossBorderReads ;;
-    inPlane:)          echo spec.observability.inPlane ;;
     jurisdiction:)     echo data.jurisdiction ;;
     name:)             echo metadata.name ;;
     *)                 echo "${1%:}" ;;
   esac
 }
 
-# Where the policies were read from, for findings about a policy that is not
-# there -- so there is no file to cite.
+# policies_origin <dir relative to ROOT>: where a policy set was read from, for
+# findings about a policy that is NOT there -- so there is no file to cite.
 policies_origin() {
-  if [[ -e "$ROOT/.origin/policies/_collection" ]]; then cat "$ROOT/.origin/policies/_collection"
-  else echo "policies/"; fi
+  if [[ -e "$ROOT/.origin/$1/_collection" ]]; then cat "$ROOT/.origin/$1/_collection"
+  else echo "$1/"; fi
 }
 
 finding() { # severity code message citation
@@ -109,23 +108,26 @@ planes_json() {
   for f in "$ROOT"/planes/*/plane-identity.yaml; do
     [[ -e "$f" ]] || continue
     j="$(yq e '.data.jurisdiction' "$f")"
-    # telemetry.json is what cluster mode observed in that plane (see
-    # telemetry_of). A manifest directory has none: there, telemetry is only
-    # what the Tenant declares, and the report says so rather than passing a
-    # declaration off as an observation.
-    local telemetry='{"observed":"not-checked"}'
-    [[ -e "$(dirname "$f")/telemetry.json" ]] && telemetry="$(cat "$(dirname "$f")/telemetry.json")"
+    # The policies that enforce residency IN THIS PLANE. Cluster mode reads
+    # them from each plane's own API server; a manifest directory has one
+    # policies/ for every plane, and a plane without its own set uses that.
+    # An NL tenant's enforcement must be judged by NL's Kyverno -- the audit
+    # once read one plane's policies and credited them to every plane.
+    local pdir pol pol_from
+    pdir="$(dirname "$f")/policies"
+    if [[ -d "$pdir" ]]; then pol_from="${pdir#"$ROOT"/}"; else pol_from="policies"; fi
+    pol="$(policies_json "$ROOT/$pol_from")"
     out="$(jq --argjson p "$(yq e -o=json '.data' "$f")" \
               --arg file "$(citation "$f" 'jurisdiction:')" \
-              --argjson t "$telemetry" \
-              '. + [$p + {citation:$file, telemetry:$t}]' <<<"$out")"
+              --argjson pol "$pol" --arg pol_origin "$(policies_origin "$pol_from")" \
+              '. + [$p + {citation:$file, policies:$pol, policiesOrigin:$pol_origin}]' <<<"$out")"
   done
   echo "$out"
 }
 
-policies_json() {
+policies_json() { # [dir, default $ROOT/policies]
   local out="[]" f
-  for f in "$ROOT"/policies/*.yaml; do
+  for f in "${1:-$ROOT/policies}"/*.yaml; do
     [[ -e "$f" ]] || continue
     # Who a policy EXEMPTS is as load-bearing as whether it exists. An
     # integrity policy with a second excluded identity is not a weaker version
@@ -146,20 +148,18 @@ policies_json() {
 # ---------------------------------------------------------------------------
 # Per-tenant evaluation: the four auditor questions.
 # ---------------------------------------------------------------------------
-audit_tenant() { # <tenant-file> <planes-json> <policies-json>
-  local f="$1" planes="$2" policies="$3"
-  local name primary dr xborder class inplane tier
+audit_tenant() { # <tenant-file> <planes-json>
+  local f="$1" planes="$2" policies
+  local name primary dr xborder class tier
   name="$(yq e '.metadata.name' "$f")"
   primary="$(yq e '.spec.jurisdiction.primary' "$f")"
   dr="$(yq e '.spec.jurisdiction.dr // "unset"' "$f")"
   # NOTE: never use yq's "//" for booleans here. It treats an explicit
   # `false` as absent and substitutes the default -- which silently turns a
-  # telemetry-leaking tenant into a compliant-looking one. Check null instead.
+  # tenant's explicit answer into whatever the default says. Check null instead.
   xborder="$(yq e '[.spec.jurisdiction.crossBorderReads] | .[0]' "$f")"
   [[ "$xborder" == "null" ]] && xborder=false
   class="$(yq e '.spec.dataClass' "$f")"
-  inplane="$(yq e '[.spec.observability.inPlane] | .[0]' "$f")"
-  [[ "$inplane" == "null" ]] && inplane=true
   tier="$(yq e '.spec.tenancyTier // "starter"' "$f")"
 
   local findings="[]"
@@ -174,42 +174,6 @@ audit_tenant() { # <tenant-file> <planes-json> <policies-json>
       "tenant is pinned to '$primary' but no data plane declares that jurisdiction" \
       "$(citation "$f" 'primary:')"
   fi
-
-  # Q1b -- telemetry is a component that touches tenant data.
-  if [[ "$inplane" != "true" ]]; then
-    add critical TELEMETRY_LEAVES_PLANE \
-      "observability.inPlane is false: telemetry crosses the plane boundary" \
-      "$(citation "$f" 'inPlane:')"
-  fi
-
-  # The declaration above is all a manifest directory can offer. A live plane
-  # can be asked, and the answer must not default to "in-plane": a plane
-  # running no telemetry stack keeps nothing in-plane, and reporting `true`
-  # for it is the zero-tenants bug again -- a check that passes because there
-  # was nothing to check. So telemetryInPlane is null there, like every other
-  # question this report cannot answer.
-  local observed basis="declared" remote tcite
-  observed="$(jq -r '.telemetry.observed // "not-checked"' <<<"$plane")"
-  tcite="$(jq -r --arg j "$primary" '.telemetry.source // "prometheuses.monitoring.coreos.com in plane \($j)"' <<<"$plane")"
-  remote="$(jq -r '[.telemetry.remoteWrite[]?] | join(", ")' <<<"$plane")"
-  case "$observed" in
-    present)
-      basis="observed"
-      if [[ -n "$remote" ]]; then
-        inplane=false
-        add critical TELEMETRY_REMOTE_WRITE \
-          "Prometheus in plane '$primary' remote-writes to $remote: telemetry leaves the plane whatever the Tenant declares" \
-          "$tcite"
-      fi
-      ;;
-    absent)
-      basis="observed"
-      [[ "$inplane" == "true" ]] && inplane=null
-      add info TELEMETRY_NOT_RUNNING \
-        "plane '$primary' runs no Prometheus, so there is no telemetry to keep in-plane: the in-plane claim is untested on this plane, not proven" \
-        "$tcite"
-      ;;
-  esac
 
   # Residency rules that the CRD also enforces. Checked here too because
   # manifests in git have not necessarily been through an API server yet.
@@ -237,47 +201,54 @@ audit_tenant() { # <tenant-file> <planes-json> <policies-json>
       "$(jq -r '.citation' <<<"$plane")"
   fi
 
-  # Enforcement must actually be installed, or all of the above is paperwork.
-  local required=(residency-namespace-vs-plane residency-storageclass residency-secretstore)
-  local p
-  for p in "${required[@]}"; do
-    if [[ "$(jq --arg n "$p" '[.[] | select(.name == $n)] | length' <<<"$policies")" == "0" ]]; then
-      add critical POLICY_MISSING "required policy '$p' is not present" "$(policies_origin)"
-    fi
-  done
-  local integrity
-  integrity="$(jq '[.[] | select(.name == "residency-label-integrity")] | first' <<<"$policies")"
-  if [[ "$integrity" == "null" ]]; then
-    add critical LABEL_FORGEABLE \
-      "residency-label-integrity is absent: any namespace editor can forge the jurisdiction label and bypass every residency policy" \
-      "$(policies_origin)"
-  else
-    # Present is not sufficient. The policy's value is that EXACTLY ONE
-    # identity can write the jurisdiction label, so anything else in its
-    # exclude list is a bypass and is reported as one. This check exists
-    # because the bypass was real: the policy once exempted a second
-    # ServiceAccount for Terraform's benefit, and in the local demo that
-    # account was bound to cluster-admin -- which is the hole the policy's own
-    # comment warns against, reached from a different direction.
-    local extra roles cite
-    cite="$(jq -r '.citation' <<<"$integrity")"
-    extra="$(jq -r '[.exemptServiceAccounts[] | select(. != "sovereignty-reconciler")] | join(", ")' <<<"$integrity")"
-    roles="$(jq -r '.exemptClusterRoles | join(", ")' <<<"$integrity")"
+  # Enforcement must actually be installed, or all of the above is paperwork --
+  # installed in the tenant's OWN plane. With no plane there is no enforcement
+  # to inspect; NO_PLANE_IN_JURISDICTION above already fails the tenant.
+  if [[ "$plane" != "null" ]]; then
+    local pol_origin
+    policies="$(jq '.policies' <<<"$plane")"
+    pol_origin="$(jq -r '.policiesOrigin' <<<"$plane")"
+    local required=(residency-namespace-vs-plane residency-storageclass residency-secretstore)
+    local p
+    for p in "${required[@]}"; do
+      if [[ "$(jq --arg n "$p" '[.[] | select(.name == $n)] | length' <<<"$policies")" == "0" ]]; then
+        add critical POLICY_MISSING "required policy '$p' is not present" "$pol_origin"
+      fi
+    done
+    local integrity
+    integrity="$(jq '[.[] | select(.name == "residency-label-integrity")] | first' <<<"$policies")"
+    if [[ "$integrity" == "null" ]]; then
+      add critical LABEL_FORGEABLE \
+        "residency-label-integrity is absent: any namespace editor can forge the jurisdiction label and bypass every residency policy" \
+        "$pol_origin"
+    else
+      # Present is not sufficient. The policy's value is that EXACTLY ONE
+      # identity can write the jurisdiction label, so anything else in its
+      # exclude list is a bypass and is reported as one. This check exists
+      # because the bypass was real: the policy once exempted a second
+      # ServiceAccount for Terraform's benefit, and in the local demo that
+      # account was bound to cluster-admin -- which is the hole the policy's own
+      # comment warns against, reached from a different direction.
+      local extra roles cite
+      cite="$(jq -r '.citation' <<<"$integrity")"
+      extra="$(jq -r '[.exemptServiceAccounts[] | select(. != "sovereignty-reconciler")] | join(", ")' <<<"$integrity")"
+      roles="$(jq -r '.exemptClusterRoles | join(", ")' <<<"$integrity")"
 
-    if [[ -n "$extra" ]]; then
-      add critical LABEL_WRITER_EXEMPTION \
-        "residency-label-integrity exempts more than the reconciler ($extra): each exempted identity can forge a jurisdiction, and the residency comparison then has an attacker-supplied left-hand side" \
-        "$cite"
-    fi
-    if [[ -n "$roles" ]]; then
-      add critical LABEL_WRITER_EXEMPTION \
-        "residency-label-integrity exempts ClusterRoles ($roles): role-based exemptions make the label writable by everyone holding that role, which on cluster-admin is everyone the policy exists to stop" \
-        "$cite"
-    fi
-    if [[ "$(jq '[.exemptServiceAccounts[] | select(. == "sovereignty-reconciler")] | length' <<<"$integrity")" == "0" ]]; then
-      add high LABEL_WRITER_MISSING \
-        "residency-label-integrity does not exempt sovereignty-reconciler: the reconciler cannot project the jurisdiction label, so tenant namespaces stay unlabelled and every pod in them is refused" \
-        "$cite"
+      if [[ -n "$extra" ]]; then
+        add critical LABEL_WRITER_EXEMPTION \
+          "residency-label-integrity exempts more than the reconciler ($extra): each exempted identity can forge a jurisdiction, and the residency comparison then has an attacker-supplied left-hand side" \
+          "$cite"
+      fi
+      if [[ -n "$roles" ]]; then
+        add critical LABEL_WRITER_EXEMPTION \
+          "residency-label-integrity exempts ClusterRoles ($roles): role-based exemptions make the label writable by everyone holding that role, which on cluster-admin is everyone the policy exists to stop" \
+          "$cite"
+      fi
+      if [[ "$(jq '[.exemptServiceAccounts[] | select(. == "sovereignty-reconciler")] | length' <<<"$integrity")" == "0" ]]; then
+        add high LABEL_WRITER_MISSING \
+          "residency-label-integrity does not exempt sovereignty-reconciler: the reconciler cannot project the jurisdiction label, so tenant namespaces stay unlabelled and every pod in them is refused" \
+          "$cite"
+      fi
     fi
   fi
 
@@ -287,7 +258,6 @@ audit_tenant() { # <tenant-file> <planes-json> <policies-json>
   jq -n \
     --arg name "$name" --arg primary "$primary" --arg dr "$dr" \
     --argjson xborder "$xborder" --arg class "$class" --arg tier "$tier" \
-    --argjson inplane "$inplane" --arg basis "$basis" --arg observed "$observed" \
     --argjson plane "$plane" \
     --argjson findings "$findings" --arg verdict "$verdict" \
     --arg cite "$(citation "$f" 'name:')" '
@@ -300,14 +270,9 @@ audit_tenant() { # <tenant-file> <planes-json> <policies-json>
       plane: $plane,
       answers: {
         q1_jurisdiction_of_every_component: {
-          question: "For every component that can touch tenant data, including telemetry, name the jurisdiction it runs under.",
-          answer: (if $plane == null then "UNANSWERABLE"
-            elif $observed == "absent" then
-            "workloads, storage and secrets run in \($primary) (\($plane.region), regulator \($plane.regulator)); no telemetry stack runs in that plane"
-            else
-            "workloads, storage, secrets and telemetry all run in \($primary) (\($plane.region), regulator \($plane.regulator))" end),
-          telemetryInPlane: $inplane,
-          telemetryBasis: $basis
+          question: "For every component that can touch tenant data, name the jurisdiction it runs under.",
+          answer: (if $plane == null then "UNANSWERABLE" else
+            "workloads, storage and secrets all run in \($primary) (\($plane.region), regulator \($plane.regulator))" end)
         },
         q2_operate_without_vendor: {
           question: "If the hosted control plane disappeared, could the team keep operating?",
@@ -333,31 +298,28 @@ audit_tenant() { # <tenant-file> <planes-json> <policies-json>
 # Cluster mode: materialise live state into the same directory shape, then
 # reuse the exact evaluation above. One code path, two sources.
 # ---------------------------------------------------------------------------
-# telemetry_of <context>  ->  {"observed": "present"|"absent", ...}
-# What this repo deploys for telemetry is the Prometheus Operator
-# (kube-prometheus-stack), so that is what is asked about. "Absent" covers both
-# no Prometheus objects and no Prometheus CRD at all; any OTHER failure to read
-# them is a tooling error, not an absence -- a plane we could not reach must
-# not be reported as a plane with nothing in it.
-telemetry_of() {
-  local ctx="$1" out err
+# policies_of <context> <jurisdiction>: snapshot that plane's ClusterPolicies
+# into planes/<j>/policies/, each with the live object it came from.
+# No Kyverno at all is an answer -- every required policy is then reported
+# missing. Any other failure to read is a tooling error, not an empty set.
+policies_of() {
+  local ctx="$1" j="$2" err raw
+  local dir="$SNAP/planes/$j/policies" origin="$SNAP/.origin/planes/$j/policies"
+  mkdir -p "$dir" "$origin"
   err="$(mktemp)"
-  if out="$(kubectl --context "$ctx" get prometheuses.monitoring.coreos.com -A -o json 2>"$err")"; then
-    rm -f "$err"
-    jq --arg src "cluster://$ctx/prometheuses.monitoring.coreos.com" '{
-      source: $src,
-      observed: (if (.items | length) == 0 then "absent" else "present" end),
-      prometheuses: [.items[] | "\(.metadata.namespace)/\(.metadata.name)"],
-      remoteWrite: [.items[].spec.remoteWrite // [] | .[].url]
-    }' <<<"$out"
-  elif grep -q "the server doesn't have a resource type" "$err"; then
-    rm -f "$err"
-    jq -n --arg src "cluster://$ctx/prometheuses.monitoring.coreos.com" \
-      '{source:$src, observed:"absent", prometheuses:[], remoteWrite:[]}'
-  else
-    local msg; msg="$(cat "$err")"; rm -f "$err"
-    die "could not read Prometheus objects from context '$ctx': $msg"
+  if ! raw="$(kubectl --context "$ctx" get clusterpolicies.kyverno.io -o json 2>"$err")"; then
+    grep -q "the server doesn't have a resource type" "$err" ||
+      die "could not list ClusterPolicies in context '$ctx': $(cat "$err")"
+    raw='{"items":[]}'
   fi
+  rm -f "$err"
+  jq -c '.items[]' <<<"$raw" | while read -r p; do
+    n="$(jq -r '.metadata.name' <<<"$p")"
+    yq e -P <<<"$p" > "$dir/$n.yaml"
+    echo "cluster://$ctx/clusterpolicies.kyverno.io/$n@$(jq -r '.metadata.resourceVersion' <<<"$p")" \
+      > "$origin/$n.yaml"
+  done
+  echo "cluster://$ctx/clusterpolicies.kyverno.io" > "$origin/_collection"
 }
 
 if [[ "$MODE" == "cluster" ]]; then
@@ -395,10 +357,11 @@ if [[ "$MODE" == "cluster" ]]; then
       die "context '$ctx' is not in the kubeconfig (KUBECONFIG=${KUBECONFIG:-~/.kube/config})"
   done
 
-  # Tenants and policies come from ONE named context, the first plane. They
-  # used to come from whatever the kubeconfig's current context happened to
-  # be, which need not be any of the planes passed with --context -- so the
-  # audit could evaluate, and cite, a cluster nobody asked about.
+  # Tenants come from ONE named context, the first plane. They used to come
+  # from whatever the kubeconfig's current context happened to be, which need
+  # not be any of the planes passed with --context -- so the audit could
+  # evaluate, and cite, a cluster nobody asked about. Policies are read per
+  # plane, below.
   read_ctx="${plane_contexts[0]}"
   # Read first, then parse: a failed read inside the pipeline would exit 1.
   tenants_json="$(kubectl --context "$read_ctx" get tenants.sovereignty.liquidreply.io -o json)" ||
@@ -409,22 +372,6 @@ if [[ "$MODE" == "cluster" ]]; then
         echo "cluster://$read_ctx/tenants.sovereignty.liquidreply.io/$n@$(jq -r '.metadata.resourceVersion' <<<"$t")" \
           > "$SNAP/.origin/tenants/$n.yaml"
       done
-  # No Kyverno at all is an answer -- every required policy is then reported
-  # missing. Any other failure to read is not, for the same reason as above.
-  perr="$(mktemp)"
-  if ! policies_json_raw="$(kubectl --context "$read_ctx" get clusterpolicies.kyverno.io -o json 2>"$perr")"; then
-    grep -q "the server doesn't have a resource type" "$perr" ||
-      die "could not list ClusterPolicies in context '$read_ctx': $(cat "$perr")"
-    policies_json_raw='{"items":[]}'
-  fi
-  rm -f "$perr"
-  jq -c '.items[]' <<<"$policies_json_raw" | while read -r p; do
-        n="$(jq -r '.metadata.name' <<<"$p")"
-        yq e -P <<<"$p" > "$SNAP/policies/$n.yaml"
-        echo "cluster://$read_ctx/clusterpolicies.kyverno.io/$n@$(jq -r '.metadata.resourceVersion' <<<"$p")" \
-          > "$SNAP/.origin/policies/$n.yaml"
-      done
-  echo "cluster://$read_ctx/clusterpolicies.kyverno.io" > "$SNAP/.origin/policies/_collection"
 
   read_from=()
   for ctx in "${plane_contexts[@]}"; do
@@ -434,7 +381,7 @@ if [[ "$MODE" == "cluster" ]]; then
     kubectl --context "$ctx" -n kube-system get cm plane-identity -o yaml > "$SNAP/planes/$j/plane-identity.yaml"
     echo "cluster://$ctx/configmaps/kube-system/plane-identity@$(yq e '.metadata.resourceVersion' "$SNAP/planes/$j/plane-identity.yaml")" \
       > "$SNAP/.origin/planes/$j/plane-identity.yaml"
-    telemetry_of "$ctx" > "$SNAP/planes/$j/telemetry.json"
+    policies_of "$ctx" "$j"
     read_from+=("cluster://$ctx")
   done
   # What "source" reports: the clusters, not the temp directory, which is gone
@@ -446,13 +393,15 @@ fi
 [[ -d "$ROOT/tenants" ]] || die "no tenants/ directory under $ROOT"
 
 PLANES="$(planes_json)"
+# Top-level "policies" is the shared manifest set; cluster mode has none, and
+# each plane in "planes" carries the set its own API server returned.
 POLICIES="$(policies_json)"
 TENANTS="[]"
 for tf in "$ROOT"/tenants/*.yaml; do
   [[ -e "$tf" ]] || continue
   n="$(yq e '.metadata.name' "$tf")"
   [[ -n "$ONLY_TENANT" && "$n" != "$ONLY_TENANT" ]] && continue
-  TENANTS="$(jq --argjson t "$(audit_tenant "$tf" "$PLANES" "$POLICIES")" '. + [$t]' <<<"$TENANTS")"
+  TENANTS="$(jq --argjson t "$(audit_tenant "$tf" "$PLANES")" '. + [$t]' <<<"$TENANTS")"
 done
 
 jq -n \

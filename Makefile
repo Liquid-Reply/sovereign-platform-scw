@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 ROOT  := $(shell pwd)
 
-.PHONY: help audit prove score fmt validate kind-up kind-down demo clean
+.PHONY: help audit prove score fmt validate kind-up kind-down demo
 .PHONY: kind-lib-test audit-test test
 
 help:
@@ -107,7 +107,7 @@ kind-up-full: reconciler-kind-load
 # this is where the target platform is named.
 SCW_PLATFORM   ?= linux/amd64
 SCW_REGISTRY   ?=
-RECONCILER_TAG ?= v0.2.0
+RECONCILER_TAG ?= v0.3.0
 
 # Read-only check of a Scaleway account against what infra/ will ask of it.
 # PLANES="fr nl" make preflight

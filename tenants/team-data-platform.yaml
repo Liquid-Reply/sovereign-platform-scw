@@ -11,6 +11,4 @@ spec:
     primary: fr
     dr: fr
     crossBorderReads: false
-  observability:
-    inPlane: true
   dataClass: regulated

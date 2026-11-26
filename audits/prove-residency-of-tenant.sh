@@ -22,7 +22,6 @@ jq -r --arg t "$TENANT" '
   "",
   "Q1  \($x.answers.q1_jurisdiction_of_every_component.question)",
   "    \($x.answers.q1_jurisdiction_of_every_component.answer)",
-  "    telemetry stays in-plane: \($x.answers.q1_jurisdiction_of_every_component.telemetryInPlane | if . == null then "UNANSWERABLE -- no telemetry stack in this plane" else . end) (\($x.answers.q1_jurisdiction_of_every_component.telemetryBasis))",
   "",
   "Q2  \($x.answers.q2_operate_without_vendor.question)",
   "    \($x.answers.q2_operate_without_vendor.answer)",

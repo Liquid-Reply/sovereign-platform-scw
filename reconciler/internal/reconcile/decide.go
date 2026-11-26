@@ -43,7 +43,6 @@ const (
 	CodeUnknownDataClass      = "UNKNOWN_DATACLASS"
 	CodeDROutsideJurisdiction = "DR_OUTSIDE_JURISDICTION"
 	CodeCrossBorderReads      = "CROSS_BORDER_READS_ON_REGULATED"
-	CodeTelemetryLeaves       = "TELEMETRY_LEAVES_PLANE"
 )
 
 // Decision is the outcome for one Tenant in one plane.
@@ -135,14 +134,6 @@ func Decide(t *v1alpha1.Tenant, plane string, known []string) Decision {
 				Code:    CodeCrossBorderReads,
 				Message: "regulated tenant enables crossBorderReads",
 			}
-		}
-	}
-
-	if !t.Spec.TelemetryInPlane() {
-		return Decision{
-			Action:  ActionReject,
-			Code:    CodeTelemetryLeaves,
-			Message: "observability.inPlane is false; telemetry would cross the plane boundary",
 		}
 	}
 
